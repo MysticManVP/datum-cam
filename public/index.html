@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/vendor/fonts/ibm-plex-sans/600.css" />
   <link rel="stylesheet" href="/vendor/fonts/ibm-plex-mono/400.css" />
   <link rel="stylesheet" href="/css/app.css" />
+  <link rel="stylesheet" href="/css/workspace.css" />
   <script type="importmap">
     { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
   </script>
@@ -35,10 +36,24 @@
 
   <div class="ribbon-wrap"><nav class="ribbon" id="ribbon"></nav><button class="rib-arrow left hidden" id="ribL" title="Scroll left">&#8249;</button><button class="rib-arrow right hidden" id="ribR" title="Scroll right">&#8250;</button></div>
 
+  <nav class="command-strip" aria-label="Job tools">
+    <button id="quickFind" title="Search commands and operations (Ctrl+K)">Search <kbd>Ctrl K</kbd></button>
+    <button id="undoJob" title="Undo (Ctrl+Z)" disabled>↶</button><button id="redoJob" title="Redo (Ctrl+Y)" disabled>↷</button>
+    <span class="sep"></span>
+    <button id="aiVariants" class="lab" title="Ask the AI for three plans, then generate and simulate each one to compare">Compare AI plans</button>
+    <button id="optimize" class="lab" title="Try a different operation order, pass angles, linking and hole routes. No AI needed">Optimize</button>
+    <button id="repair" class="lab" title="Simulate, then let the AI try up to two fixes for any conflicts. You choose what to keep">Test repairs</button>
+    <button id="replayBtn" title="Quick top-down preview of material removal on the graphics card">GPU replay</button>
+    <span class="gap"></span>
+    <button id="reviewJob" title="Job review (Ctrl+Shift+J)">Review</button>
+    <button id="quickPost" class="primary" title="Post process and save G-code">Post</button>
+  </nav>
+
   <main class="workspace">
     <aside class="browser panel" id="browserPanel">
       <div class="panel-head" id="browserHead" title="Click to collapse / expand"><span class="chev">▾</span>Browser<span class="sub" id="browserCount"></span></div>
       <div class="tree" id="tree"></div>
+      <div id="jobMeter"></div>
     </aside>
 
     <section class="viewport-wrap">

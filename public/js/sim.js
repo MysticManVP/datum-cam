@@ -21,7 +21,8 @@ const CMP_NEUTRAL = lin(0.541, 0.565, 0.600); // #8a9099
 export const COMPARE_LEGEND = [{ label: 'Over-cut', color: '#e0413a' }, { label: 'On size ±0.05', color: '#3fb56b' }, { label: '0.05–0.3 mm left', color: '#e8d23b' }, { label: '0.3–1 mm left', color: '#ef8f2f' }, { label: '> 1 mm left', color: '#9b59d0' }];
 
 export class StockSim {
-  constructor(stock, maxCells = 2000000) {
+  // computeOnly: heights only, no 3D mesh (Strategy Lab simulates candidate plans off screen)
+  constructor(stock, maxCells = 2000000, computeOnly = false) {
     this.stock = stock;
     const w = stock.xmax - stock.xmin, h = stock.ymax - stock.ymin;
     this.res = Math.max(0.04, Math.sqrt(w * h / maxCells));
@@ -35,6 +36,7 @@ export class StockSim {
     this.deep = new Uint8Array(this.nx * this.ny); // floor cell already seen well inside a cutter: no wall offset
     this.owner = new Int16Array(this.nx * this.ny).fill(-1); // which timeline entry last cut each cell
     this.cur = -1;
+    if (computeOnly) { this.markAllDirty(); return; }
     const geo = new THREE.PlaneGeometry(w, h, this.nx - 1, this.ny - 1);
     geo.translate((stock.xmin + stock.xmax) / 2, (stock.ymin + stock.ymax) / 2, 0);
     this.geo = geo;
@@ -244,7 +246,7 @@ export class StockSim {
   // Normals come from a 3x3 Sobel gradient of the height grid, so they only change within 1 cell of a changed height.
   sync(partHeight) {
     if (partHeight) this.lastPartHeight = partHeight;
-    if (!this.dirty || !this.dirtyRect) return;
+    if (!this.geo || !this.dirty || !this.dirtyRect) return; // no mesh in compute-only mode
     const { pos, colors, normals, h, map, stock, nx, ny, rx, ry } = this;
     const d = this.dirtyRect;
     const i0 = Math.max(0, d.i0 - 1), i1 = Math.min(nx - 1, d.i1 + 1);

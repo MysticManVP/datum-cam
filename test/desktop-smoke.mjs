@@ -1,0 +1,135 @@
+// Desktop workflow test for the job tools: Job review, undo / redo, search, GPU replay, Optimize,
+// Compare AI plans and Test repairs. Runs the real app in a hidden Electron window with a throwaway profile.
+// AI answers are faked inside the page, so no AI account is used.
+// Run: npm run test:desktop
+import { app, BrowserWindow } from 'electron';
+import { startServer } from '../server/index.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'datum-smoke-')));
+app.whenReady().then(async () => {
+  const port = await startServer(0);
+  const win = new BrowserWindow({ show: false, width: 1440, height: 940, webPreferences: { backgroundThrottling: false, sandbox: true, partition: 'smoke' } });
+  const wc = win.webContents;
+  const errors = [];
+  wc.on('console-message', d => { if (d.level === 'error') { errors.push(d.message); console.error('page error:', d.message); } });
+  // no usage or update lookups from a test
+  wc.session.webRequest.onBeforeRequest({ urls: ['http://127.0.0.1/api/ai/usage*', 'http://127.0.0.1/api/update*'] }, (_d, cb) => cb({ cancel: true }));
+  await win.loadURL(`http://127.0.0.1:${port}`);
+  const run = s => wc.executeJavaScript(s);
+  const until = async (expr, what = expr) => {
+    for (let i = 0; i < 200; i++) { if (await run(`Boolean(${expr})`)) return; await new Promise(r => setTimeout(r, 150)); }
+    throw new Error(`Timed out waiting for: ${what}`);
+  };
+  const step = msg => console.log('·', msg);
+  await until("document.querySelector('#reviewJob')?.onclick");
+  await run(`window.q = s => document.querySelector(s); window.click = s => q(s).click();
+    window.button = t => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === t);
+    window.opCount = () => JSON.parse(localStorage.getItem('datum.project.' + JSON.parse(localStorage.getItem('datum.projects')).active) || '{"ops":[]}').ops.length;
+    // fake AI: each test sets window.fakeAI = () => json
+    const realFetch = window.fetch.bind(window);
+    window.aiCalls = 0;
+    window.fetch = (url, opts) => {
+      if (url !== '/api/ai/stream' || !window.fakeAI) return realFetch(url, opts);
+      window.aiCalls++;
+      return Promise.resolve(new Response(JSON.stringify({ type: 'done', json: window.fakeAI() }) + String.fromCharCode(10)));
+    };
+    true;`);
+
+  step('Job review with no part');
+  await run("click('#reviewJob')");
+  assert.match(await run("q('.review').innerText"), /Import a part/);
+  await run("click('#mClose'); button('Try the demo part').click()");
+  await until("!button('Try the demo part') && button('Face')", 'demo part');
+  await new Promise(r => setTimeout(r, 1200));
+
+  step('Add a Face operation');
+  await run("button('Face').click()");
+  await until("q('#cycleTime').innerText.includes('Total cycle time')", 'face generated');
+  await new Promise(r => setTimeout(r, 800));
+  assert.equal(await run('opCount()'), 1);
+  assert.equal(await run("q('#undoJob').disabled"), false, 'undo available');
+  assert.match(await run("q('#jobMeter').innerText"), /JOB MONITOR/);
+
+  step('GPU replay');
+  await run("click('#replayBtn')");
+  await until("q('.stock-film canvas')", 'replay dialog');
+  assert.ok(await run("q('.stock-film canvas').width > 100"));
+  const cut = await run(`(() => { const gl = q('.stock-film canvas').getContext('webgl2'), v = new Uint8Array(4);
+    gl.readPixels(gl.drawingBufferWidth / 2, gl.drawingBufferHeight / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, v); return [...v]; })()`);
+  assert.ok(cut[1] > 125, `replay shows cut (teal) stock in the middle, got ${cut}`);
+  await run("q('.stock-film input').value = 4000; q('.stock-film input').dispatchEvent(new Event('input')); click('.stock-film header button')");
+  await until("!q('.stock-film')", 'replay closed');
+
+  step('Search');
+  await run("click('#quickFind')");
+  await run("q('.job-search input').value = 'optim'; q('.job-search input').dispatchEvent(new Event('input'))");
+  assert.match(await run("q('.job-search .results').innerText"), /Optimize toolpaths/);
+  await run("q('.job-search input').value = 'zzzz'; q('.job-search input').dispatchEvent(new Event('input'))");
+  assert.match(await run("q('.job-search .results').innerText"), /No matches/);
+  await run("q('.job-search').close()");
+
+  step('Undo and redo');
+  await run("click('#undoJob')");
+  await until("opCount() === 0 && !q('#cycleTime').innerText.includes('Total cycle time')", 'undo removes Face');
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(await run("q('#redoJob').disabled"), false, 'redo available');
+  await run("click('#redoJob')");
+  await until('opCount() === 1', 'redo brings Face back');
+  await until("q('#cycleTime').innerText.includes('Total cycle time')", 'face regenerated');
+  await new Promise(r => setTimeout(r, 800));
+
+  step('Simulate all: Job review turns ready');
+  assert.equal(await run("q('#reviewJob').dataset.ready"), 'false');
+  await run("q('#simSpeed').value = 500; button('Simulate all operations').click()");
+  await until("q('#reviewJob').dataset.ready === 'true' || /conflicts/.test(q('#reviewJob').title)", 'simulation finished');
+  assert.equal(await run("q('#reviewJob').dataset.ready"), 'true', await run("q('#reviewJob').title"));
+  await run("if (q('#mClose')) click('#mClose'); click('#simClose')");
+
+  step('Optimize (no AI)');
+  await run("click('#optimize')");
+  await until("q('.lab-dialog')", 'Strategy Lab dialog');
+  console.log(await run("q('.lab-dialog').innerText.slice(0, 400)"));
+  assert.ok(await run("document.querySelectorAll('.lab-dialog article button:enabled').length >= 3"));
+  assert.equal(await run('window.aiCalls'), 0, 'Optimize uses no AI');
+  await run("click('.lab-dialog header button')"); // Keep original
+  await until("!q('.aitask')", 'lab closed');
+  assert.equal(await run("q('#reviewJob').dataset.ready"), 'true', 'original job and its simulation are kept');
+
+  step('Compare AI plans (faked AI)');
+  await run(`window.fakeAI = () => ({ plans: [0, 45, 90].map(angle => ({ summary: 'Face at ' + angle, operations: [{ type: 'face', name: 'Face ' + angle, toolId: 'T1', params: { angle } }] })) });
+    click('#aiVariants')`);
+  await until("q('#aVariants')?.value === '3'", 'plan dialog preset to compare');
+  await run("click('#aRun')");
+  await until("q('.lab-dialog') || q('.err-line')", 'comparison');
+  console.log(await run("q('.lab-dialog, .err-line').innerText.slice(0, 300)"));
+  assert.equal(await run("document.querySelectorAll('.lab-dialog article button:enabled').length"), 3);
+  await run("q('.lab-dialog article:nth-child(2) button').click()"); // the 45° option
+  await until("q('.review')", 'review opens after choosing');
+  assert.equal(await run("JSON.parse(localStorage.getItem('datum.project.' + JSON.parse(localStorage.getItem('datum.projects')).active)).ops[0].name"), 'Face 45');
+  assert.equal(await run("q('#reviewJob').dataset.ready"), 'true', 'chosen option keeps its simulation');
+  await run("click('#mClose')");
+
+  step('Test repairs (faked AI)');
+  await run(`const id = JSON.parse(localStorage.getItem('datum.project.' + JSON.parse(localStorage.getItem('datum.projects')).active)).ops[0].id;
+    window.aiCalls = 0;
+    window.fakeAI = () => ({ reply: 'Set the face bottom', actions: [{ action: 'update', id, params: { bottom: window.aiCalls === 1 ? 7 : 9 } }] });
+    q('#chatText').value = 'Change the face bottom'; q('#chatForm').requestSubmit();`);
+  await new Promise(r => setTimeout(r, 2500)); // chat edit cuts too deep, then regenerates
+  await run("click('#repair')");
+  await until("q('#cYes')", 'repair confirmation');
+  await run("click('#cYes')");
+  await until("q('.lab-dialog')", 'repair results');
+  console.log(await run("q('.lab-dialog').innerText.slice(0, 500)"));
+  assert.equal(await run('window.aiCalls'), 2, 'one chat edit and one repair request');
+  assert.equal(await run("q('.lab-dialog article button').disabled"), true, 'current job (with the gouge) cannot be chosen');
+  assert.equal(await run("document.querySelectorAll('.lab-dialog article button:enabled').length"), 1, 'the repair can be chosen');
+  await run("click('.lab-dialog article button:enabled')");
+  await until("q('.review')", 'review after repair');
+
+  assert.deepEqual(errors, [], 'no page errors');
+  console.log('desktop smoke test passed');
+  app.exit(0);
+}).catch(err => { console.error(err); app.exit(1); });

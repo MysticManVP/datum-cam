@@ -118,6 +118,19 @@ The server listens on `127.0.0.1` only and rejects requests from other websites,
 
 ## Features
 
+### Job tools
+
+The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
+
+- **Strategy Lab.** Compares different ways to machine the same part. Each option is generated and simulated on your computer, then shown side by side with its time, tool changes, conflicts and the stock it leaves. Pick one, or keep your original.
+  - **Compare AI plans:** one AI request returns three plans (balanced, fewer tool changes, best finish).
+  - **Optimize:** tries smart ordering, turned facing passes, longer stay-down links and shorter hole routes. No AI needed.
+  - **Test repairs:** simulates the job and lets the AI try up to two fixes for any conflicts. A fix can only change the operation with the problem.
+- **Job review** (**Ctrl+Shift+J**): time per operation, tool changes, the last simulation's findings and the part's holes and pockets. A green dot on **Review** means the current job has been simulated with no conflicts. The **job monitor** at the bottom of the Browser shows the same at a glance.
+- **Undo / redo** (**Ctrl+Z** / **Ctrl+Y**): up to 30 steps per project. **Recover** (in Job review) goes back to the autosave before your last edit, even after a restart.
+- **GPU replay:** a fast top-down preview of material removal with a scrub bar. It's a quick look only; use Simulate for gouge and collision checks.
+- **Search** (**Ctrl+K**): find any command, jump to an operation, or add a new one.
+
 ### Setups and programs
 
 - **Multiple setups per project**, each with its own stock, zero, clamps, operations and work offset (G54–G59). **Add flipped setup** turns the part over for side 2 and adds alignment pins.
@@ -180,14 +193,16 @@ The engine runs in a Web Worker. Footprints are padded by the grid's positional 
 ## Development
 
 ```bash
-npm test        # engine, post-processor, linking, gouge and updater tests
+npm test              # engine, post-processor, linking, gouge, Strategy Lab and updater tests
+npm run test:desktop  # the job tools in a hidden app window, with faked AI answers
 ```
 
 | Path | What |
 |---|---|
 | [`server/ai.js`](server/ai.js) | Bridge to the `claude` / `codex` / `agy` CLIs (subscription auth, images, JSON extraction) |
 | [`public/js/cam/`](public/js/cam/) | Toolpath engine: `field.js` geometry kernel, `strategies.js`, `link.js`, `features.js`, `worker.js` |
-| [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation |
+| [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation, job tools |
+| [`public/js/strategylab.js`](public/js/strategylab.js), [`replay.js`](public/js/replay.js), [`checks.js`](public/js/checks.js) | Strategy Lab, GPU replay, safety checks |
 | [`public/js/post.js`](public/js/post.js) | G-code post processors |
 | [`electron/`](electron/) | Desktop app shell |
 | [`release-notes/`](release-notes/) | Notes for each release |
