@@ -956,7 +956,29 @@ function holeList(ctx) {
   return holes.map(h => ({ ...h, top: q.top ?? h.top, bottom: q.bottom ?? h.bottom }));
 }
 
-function orderHoles(holes) {
+// Shortens a hole route by undoing crossings (2-opt), keeping the first and last hole so the links into and out of
+// the operation stay the same. Whole holes are reordered, never individual moves. Capped so huge patterns stay fast.
+export function shortenHoleRoute(route) {
+  const out = route.slice();
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  let budget = 300000;
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    for (let i = 1; i < out.length - 2; i++) {
+      for (let j = i + 1; j < out.length - 1 && j < i + 400; j++) {
+        if (--budget < 0) return out;
+        const a = out[i - 1], b = out[i], c = out[j], e = out[j + 1];
+        if (d(a, c) + d(b, e) + 1e-6 >= d(a, b) + d(c, e)) continue;
+        for (let l = i, r = j; l < r; l++, r--) [out[l], out[r]] = [out[r], out[l]];
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return out;
+}
+
+function orderHoles(holes, shorten = false) {
   const out = [], left = holes.slice();
   let cur = [0, 0];
   while (left.length) {
@@ -964,12 +986,12 @@ function orderHoles(holes) {
     left.forEach((h, i) => { const d = Math.hypot(h.x - cur[0], h.y - cur[1]); if (d < bd) { bd = d; bi = i; } });
     const h = left.splice(bi, 1)[0]; out.push(h); cur = [h.x, h.y];
   }
-  return out;
+  return shorten ? shortenHoleRoute(out) : out;
 }
 
 function drill(ctx) {
   const { tool, q, stock } = ctx;
-  const holes = orderHoles(holeList(ctx));
+  const holes = orderHoles(holeList(ctx), !!ctx.q.shortRoute);
   if (!holes.length) ctx.warn.push('No holes found for drilling');
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const half = ((tool.angle || 118) / 2) * Math.PI / 180;
@@ -1006,7 +1028,7 @@ function drill(ctx) {
 
 function tap(ctx) {
   const { tool, q, stock } = ctx;
-  const holes = orderHoles(holeList(ctx));
+  const holes = orderHoles(holeList(ctx), !!ctx.q.shortRoute);
   if (!holes.length) ctx.warn.push('No holes found for tapping');
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const dwell = q.dwell === '' || q.dwell == null || Number.isNaN(Number(q.dwell)) ? 0.3 : Math.max(0, Number(q.dwell));
@@ -1045,7 +1067,7 @@ function helixPts(cx, cy, r, z0, z1, pitch, ccw = true, a0 = 0) {
 function bore(ctx) {
   const { tool, q, stock } = ctx;
   const R = tool.diameter / 2;
-  const holes = orderHoles(holeList(ctx));
+  const holes = orderHoles(holeList(ctx), !!ctx.q.shortRoute);
   const pitch = Number(q.pitch) > 0 ? Number(q.pitch) : Math.min(q.stepdown, q._maxDOC, R * 0.5); // auto: 0.25·D, within machine depth limits
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const moves = [];
@@ -1085,7 +1107,7 @@ function circular(ctx) {
   const { tool, q, stock } = ctx;
   const R = tool.diameter / 2, so = q.stepover;
   const passes = [];
-  for (const h of orderHoles(holeList(ctx))) {
+  for (const h of orderHoles(holeList(ctx), !!ctx.q.shortRoute)) {
     const rmax = h.diameter / 2 - R - q.radialLeave;
     if (rmax < 0.02) { ctx.warn.push(`Hole Ø${h.diameter} too small for Ø${tool.diameter} tool`); continue; }
     const top = Math.max(h.top, stock.zmax);
@@ -1110,7 +1132,7 @@ function thread(ctx) {
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const moves = [];
   const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2] });
-  for (const h of orderHoles(holeList(ctx))) {
+  for (const h of orderHoles(holeList(ctx), !!ctx.q.shortRoute)) {
     const Dm = Number(q.threadDia) > 0 ? Number(q.threadDia) : h.diameter;
     const internal = q.internal !== false;
     const rh = internal ? Dm / 2 - R : Dm / 2 + R;

@@ -26,6 +26,7 @@ const ramp = [
 const rest = { key: 'restOnly', label: 'Only cut leftover material', tab: P, type: 'bool', def: false, help: 'Rest machining: skips areas earlier operations already cleared' };
 const points = { key: 'path', label: 'Path points (pick in viewport)', tab: G, type: 'points', def: [] };
 const holeSel = [
+  { key: 'shortRoute', label: 'Shorten hole travel', tab: G, type: 'bool', def: false, help: 'Finds a shorter path between holes. The first and last hole stay the same.' },
   { key: 'holeSelect', label: 'Holes', tab: G, type: 'select', options: ['all detected', 'diameter range', 'picked points'], def: 'all detected' },
   { key: 'minDia', label: 'Min hole diameter', unit: 'mm', tab: G, def: 0 },
   { key: 'maxDia', label: 'Max hole diameter', unit: 'mm', tab: G, def: 1000 },

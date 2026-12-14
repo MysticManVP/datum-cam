@@ -1,0 +1,69 @@
+// Safety checks: complete-job check, swept clamp test, and the G-code motion reader
+// (with no false alarms on any post processor's real output).
+// Run: node test/checks.test.mjs
+import assert from 'node:assert/strict';
+import { requireComplete, sweptBox, inspectMotion } from '../public/js/checks.js';
+import { postProcess, postSetups, POSTS } from '../public/js/post.js';
+
+// --- every operation must be postable, and the error names the ones that aren't
+const ops = [{ name: 'Rough', status: 'ok' }, { name: 'Finish', status: 'error' }, { name: 'Drill', status: 'error' }];
+assert.throws(() => requireComplete(ops, o => o.status === 'ok'), /Finish, Drill/);
+assert.equal(requireComplete(ops.slice(0, 1), o => o.status === 'ok').length, 1);
+assert.throws(() => requireComplete([undefined], () => true), /missing operation/);
+
+// --- swept box: a move that passes through a clamp is caught even when both ends are clear
+const clamp = { xmin: 3, xmax: 5, ymin: -1, ymax: 1, ztop: 5 };
+assert.equal(sweptBox([0, 0, 3], [10, 0, 3], clamp, 1), 0.2, 'rapid straight through the clamp');
+assert.equal(sweptBox([10, 0, 0], [0, 0, 0], clamp, 1), 0.4, 'same, other direction');
+assert.equal(sweptBox([0, 0, 8], [10, 0, 8], clamp, 1), null, 'above the clamp');
+assert.equal(sweptBox([0, 0, 0], [0, 10, 0], clamp, 1), null, 'beside the clamp');
+assert.equal(sweptBox([4, 0, 10], [4, 0, 0], clamp, 0), 0.5, 'plunge into the clamp');
+assert.equal(sweptBox([0, 5, 3], [10, 5, 3], clamp, 1), null, 'passes the clamp with room to spare');
+assert.equal(sweptBox([4, 0, 3], [4, 0, 3], clamp, 1), 0, 'standing inside the clamp');
+
+// --- motion reader catches what text searches missed
+assert.deepEqual(inspectMotion('G90G21\nM03\nG01X5F10\nM05\nG0Z2'), []);
+const bad = {
+  'cut before spindle (no spaces)': 'G90 G21\nG01X1',
+  'units only in a comment': '(G90 G21)\nG0 X0',
+  'modal cut after M5': 'G21 G90 M3\nG1 X1\nM5\nX2',
+  'units change': 'G21 G90\nG20',
+  'NaN coordinate': 'G21 G90\nG0 XNaN',
+  'Infinity coordinate': 'G21 G90\nG0 X-Infinity',
+  'move in G91': 'G21 G90\nG91\nG0 X5',
+  'no G90': 'G21\nM3\nG1 X1',
+};
+for (const [what, code] of Object.entries(bad)) assert.ok(inspectMotion(code).length, what);
+
+// --- no false alarms on real programs from every post, in every tool-change mode
+const mv = (...m) => new Float32Array(m.flat());
+const tap = { number: 9, diameter: 6, type: 'tap', name: 'M6 tap' };
+const entries = [
+  { op: { name: 'Face', type: 'face', feeds: { rpm: 18000, feed: 1000, plunge: 250, ramp: 500, coolant: 'air' } }, tool: { number: 1, diameter: 6, type: 'flat' },
+    moves: mv([0, 0, 0, 10], [0, 0, 0, 1], [2, 0, 0, -1], [1, 10, 0, -1], [3, 20, 0, -1.5], [1, 20, 5, -1.5], [1, 25, 10, -1.5], [1, 30, 20, -1.5], [0, 20, 0, 10]) },
+  { op: { name: 'Pause', type: 'manual', params: { manualKind: 'pause', manualText: 'Check the clamps' } }, tool: null, moves: null },
+  { op: { name: 'Drill', type: 'drill', feeds: { rpm: 8000, feed: 480, plunge: 480 } }, tool: { number: 6, diameter: 5, type: 'drill' },
+    moves: mv([0, 5, 5, 10], [2, 5, 5, -5], [4, 0.5, 0, -5], [0, 5, 5, 10]) },
+  { op: { name: 'Tap', type: 'tap', feeds: { rpm: 300 } }, tool: tap, moves: mv([0, 5, 5, 10]),
+    cycle: { mode: 'floating', pitch: 1, safeZ: 10, retractZ: 2, dwell: 0.2, holes: [{ x: 5, y: 5, bottom: -8 }, { x: 15, y: 5, bottom: -8 }] } },
+];
+let programs = 0;
+for (const post of Object.keys(POSTS)) {
+  for (const toolChange of ['pause', 'probe', 'm6']) {
+    for (const units of ['mm', 'inch']) {
+      const opts = { post, units, toolChange, programName: 'test', wcs: [0, 0, 0], safeZ: 15, spindleDelay: 2, forceFirstToolChange: toolChange === 'probe' };
+      const single = postProcess(entries, opts);
+      assert.deepEqual(inspectMotion(single), [], `${post} ${toolChange} ${units}`);
+      const multi = postSetups([{ name: 'Top', workOffset: 'G54', entries }, { name: 'Bottom', workOffset: 'G55', wcs: [0, 0, 2], entries }], opts);
+      assert.deepEqual(inspectMotion(multi), [], `${post} ${toolChange} ${units} two setups`);
+      programs += 2;
+    }
+  }
+  // rigid tapping with the G84 cycle where the controller has one
+  if (POSTS[post].cycles) {
+    const rigid = [{ ...entries[3], cycle: { ...entries[3].cycle, mode: 'rigid' } }];
+    assert.deepEqual(inspectMotion(postProcess(rigid, { post, units: 'mm', wcs: [0, 0, 0], safeZ: 15 })), [], `${post} rigid tap`);
+    programs++;
+  }
+}
+console.log(`checks tests passed (${programs} real programs read without false alarms)`);

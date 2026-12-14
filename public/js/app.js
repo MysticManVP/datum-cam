@@ -6,6 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DEFAULT_TOOLS, TOOL_TYPES, MATERIALS, RIGIDITY, calcFeeds, clampFeeds, toolLabel, holderGeom, DEFAULT_HOLDER } from './tools.js';
 import { POSTS, postProcess, estimateTime, bounds as moveBounds } from './post.js';
 import { StockSim, Timeline, COMPARE_LEGEND } from './sim.js';
+import { requireComplete, sweptBox, inspectMotion } from './checks.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
 import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machinePhotoPrompt, planPrompt, chatPrompt, fixPrompt } from './ai.js';
 import { buildHeightmap, sample, NEG } from './cam/field.js';
@@ -389,11 +390,12 @@ async function gatherSetups() {
     for (const [i, su] of state.setups.entries()) {
       busy(`Preparing ${su.name}… (${i + 1}/${state.setups.length})`);
       await switchSetup(su.id, { regen: false });
-      const ops = state.ops.filter(o => o.visible !== false && (toolless(o) || toolById(o.toolId)));
-      for (const o of ops) if (o.status !== 'ok') await generateOp(o, { noFix: true });
+      const ops = state.ops.filter(o => o.visible !== false);
+      for (const o of ops) if (o.status !== 'ok' && (toolless(o) || toolById(o.toolId))) await generateOp(o, { noFix: true });
       const sb = stockBox();
-      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: sb ? sb.zmax + 10 : 10,
-        entries: ops.filter(postable).map(toEntry) });
+      let entries;
+      try { entries = completeEntries(ops); } catch (e) { throw new Error(`${su.name}: ${e.message}`); }
+      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: sb ? sb.zmax + 10 : 10, entries });
     }
   } finally { busy(null); await switchSetup(origin, { regen: false }); }
   return out;
@@ -1139,6 +1141,9 @@ const failed = op => !toolless(op) && (op.status === 'error' || (op.status === '
 // what the post processor gets: generated cutting ops plus tool-less program ops, in order
 const postable = o => o.status === 'ok' && (toolless(o) || o.moves?.length);
 const toEntry = o => ({ op: o, tool: toolless(o) ? null : toolById(o.toolId), moves: o.moves || new Float32Array(0) });
+// Every operation going into a program must have a toolpath and a tool; otherwise stop and name it (never drop it silently).
+const usableForPost = o => postable(o) && (toolless(o) || !!toolById(o.toolId));
+const completeEntries = ops => requireComplete(ops, usableForPost).map(toEntry);
 const DRILLY = new Set(['drill', 'bore', 'thread', 'circular']);
 // only roughing-style operations are trimmed; finishing passes are never removed
 const TRIMMABLE = new Set(['face', 'adaptive', 'adaptive2d', 'pocket', 'pocket2d', 'contour2d', 'contour', 'flat', 'bore', 'slot', 'circular']);
@@ -1452,7 +1457,10 @@ function simMove(p) {
 }
 function advanceSim(t) {
   const { tl, ss } = sim;
-  if (t < sim.tDone) { ss.reset(); sim.idx = 0; sim.ei = -1; }
+  if (t < sim.tDone) { // scrubbed back: replay from the start and forget findings from the part not yet replayed
+    ss.reset(); sim.idx = 0; sim.ei = -1;
+    sim.seen.clear(); sim.clamps = []; sim.holder = []; sim.shank = [];
+  }
   const end = tl.indexAt(t);
   let budget = 400000;
   while (sim.idx <= end && sim.idx < tl.segs.length && budget-- > 0) {
@@ -1466,7 +1474,8 @@ function advanceSim(t) {
       simMove(p);
       break;
     }
-    if (s.cut) { ss.segment(s.a, s.b); simChecks(s, tl.entries[s.ei]); }
+    if (s.cut) ss.segment(s.a, s.b);
+    simChecks(s, tl.entries[s.ei]); // rapids too: a rapid through a clamp is the worst crash
     simMove(s.b);
     sim.idx++;
   }
@@ -1482,10 +1491,13 @@ function simChecks(s, e) {
   const tool = e.tool; if (!tool) return;
   const R = tool.diameter / 2, [x, y, z] = s.b;
   for (const f of sim.fx) {
-    if (x > f.xmin - R && x < f.xmax + R && y > f.ymin - R && y < f.ymax + R && z < f.ztop) {
-      const key = `c${e.op.id}${f.name}`;
-      if (!sim.seen.has(key)) { sim.seen.add(key); sim.clamps.push({ opId: e.op.id, name: f.name, t: s.t1, x, y, z }); }
-    }
+    const at = sweptBox(s.a, s.b, f, R); // anywhere along the move, not just where it ends
+    if (at === null) continue;
+    const key = `c${e.op.id}${f.name}`;
+    if (sim.seen.has(key)) continue;
+    sim.seen.add(key);
+    const [hx, hy, hz] = [0, 1, 2].map(i => s.a[i] + at * (s.b[i] - s.a[i]));
+    sim.clamps.push({ opId: e.op.id, name: f.name, t: s.t0 + at * (s.t1 - s.t0), x: hx, y: hy, z: hz });
   }
   const g = holderGeom(tool);
   const topFlutes = z + g.stickout - 0.5; // the holder's face
@@ -1498,9 +1510,10 @@ function simChecks(s, e) {
   let hit = null;
   const stockMax = ring(g.holderD / 2, hAt);
   if (stockMax > topFlutes) hit = { what: 'holder', max: stockMax };
+  // holder against clamps, along the whole move: the holder spans tip Z + stickout (less 0.5) up to + holder length
   if (!hit) for (const f of sim.fx) {
-    const r = g.holderD / 2;
-    if (x > f.xmin - r && x < f.xmax + r && y > f.ymin - r && y < f.ymax + r && f.ztop > topFlutes && f.zbot < z + g.stickout + g.holderL) { hit = { what: 'holder', max: f.ztop, clamp: f.name }; break; }
+    const tipLow = f.zbot - g.stickout - g.holderL, tipHigh = f.ztop - g.stickout + 0.5;
+    if (sweptBox(s.a, s.b, f, g.holderD / 2, tipLow, tipHigh) !== null) { hit = { what: 'holder', max: f.ztop, clamp: f.name }; break; }
   }
   if (hit) {
     const key = `h${e.op.id}`;
@@ -2018,6 +2031,15 @@ function openPlanDialog() {
 
 async function runPlan({ quality, notes, mode, deburr = !!state.settings.deburr }) {
   const panel = new TaskPanel('Datum CAM is generating your toolpaths');
+  // The plan is applied to copies, so a stopped or failed plan puts the previous operations back untouched.
+  let before = null;
+  const restore = () => {
+    if (!before) return;
+    for (const op of state.ops) viewer.removeToolpath(op.id);
+    Object.assign(state, before); before = null;
+    for (const op of state.ops) if (op.moves) viewer.setToolpath(op.id, op.moves, { visible: op.visible !== false });
+    renderTree(); renderProps(); updateTotals(); persist();
+  };
   try {
     panel.phase('Analysing the part', { from: 0, to: 0.04, expectedMs: 2500 });
     const summary = state.summary || await analyzePart();
@@ -2038,13 +2060,18 @@ async function runPlan({ quality, notes, mode, deburr = !!state.settings.deburr 
     if (!plan?.operations) throw new Error('The AI did not return a usable plan. Try again or switch AI.');
     panel.status(`Plan received: ${plan.operations.length} operations`, 'ok');
     if (panel.cancelled) return;
+    before = { ops: state.ops, tools: state.tools, selected: state.selected, lastPlan: state.lastPlan, orderReasons: state.orderReasons };
+    state.ops = structuredClone(state.ops); state.tools = structuredClone(state.tools);
     applyPlanOps(plan, mode, { deburr });
     const total = await generateAll(panel);
-    if (panel.cancelled) { toast('Stopped — some toolpaths were not generated', 'warn'); return; }
+    if (panel.cancelled) { restore(); toast('Stopped — your previous operations were put back', 'warn'); return; }
+    before = null; // keep the new plan
     panel.close();
     showPlanResult(plan, total, r);
   } catch (e) {
-    if (e.cancelled || panel.cancelled) { toast('Stopped', 'warn'); return; }
+    const restored = !!before;
+    restore();
+    if (e.cancelled || panel.cancelled) { toast(restored ? 'Stopped — your previous operations were put back' : 'Stopped', 'warn'); return; }
     panel.close();
     modal({ title: 'AI toolpaths failed', iconName: 'warn', narrow: true, body: `<div class="err-line">${esc(e.message)}</div>`, foot: '<button onclick="document.getElementById(\'mClose\').click()">Close</button>' });
   }
@@ -2358,7 +2385,7 @@ function applyActions(actions, { generate = true, allowChamfer = false } = {}) {
         if (op) { touched.add(op); done.push(`added ${op.name}`); }
       } else if (a.action === 'delete') { const op = opById(a.id); if (op) { deleteOp(op.id); touched.delete(op); done.push(`deleted ${op.name}`); } }
       else if (a.action === 'reorder' && Array.isArray(a.ids)) {
-        const order = a.ids.map(opById).filter(Boolean);
+        const order = [...new Set(a.ids.map(opById).filter(Boolean))]; // an id listed twice must not duplicate the op
         state.ops = [...order, ...state.ops.filter(o => !order.includes(o))]; done.push('reordered');
       } else if (a.action === 'machine' && a.limits) {
         for (const [k, v] of Object.entries(a.limits)) if (k in state.machine.limits) state.machine.limits[k] = k === 'controller' ? v : Number(v);
@@ -2407,8 +2434,8 @@ function openPostDialog() {
   };
   const entriesFor = async () => {
     const ops = read();
-    for (const o of ops) if (o.status !== 'ok') await generateOp(o);
-    return ops.filter(postable).map(toEntry);
+    for (const o of ops) if (o.status !== 'ok' && (toolless(o) || toolById(o.toolId))) await generateOp(o);
+    return completeEntries(ops);
   };
   const opts = () => ({ ...p, arcs: p.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: stockBox().zmax + 10, workOffset: activeSetup()?.workOffset || 'G54', toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange, probe: st.probe });
   const allMode = () => dlg.querySelector('#pScope')?.value === 'all';
@@ -2420,7 +2447,7 @@ function openPostDialog() {
     return issues;
   };
   dlg.querySelector('#pCancel').onclick = closeModal;
-  dlg.querySelector('#pList').onclick = async () => showToolChecklist(await entriesFor());
+  dlg.querySelector('#pList').onclick = async () => { try { showToolChecklist(await entriesFor()); } catch (e) { postError(e); } };
   const postError = e => {
     console.warn(e);
     dlg.querySelector('#pCheck').innerHTML = `<div class="chk-line bad">✗ ${esc(e.message || String(e))}</div>`;
@@ -3578,30 +3605,24 @@ function checkGcode(code, postKey) {
   const P = POSTS[postKey] || {};
   const grblish = ['grbl', 'grblHAL', 'marlin'].includes(postKey);
   const lines = code.split('\n');
-  let spindleOn = false, units = false, absolute = false, maxF = 0, maxS = 0, cutBeforeSpindle = 0, longLines = 0;
+  let maxF = 0, maxS = 0, longLines = 0;
   const unsupported = new Set();
   for (const raw of lines) {
     const ln = raw.replace(/\(.*?\)/g, '').replace(/;.*/, '').trim().toUpperCase();
     if (!ln) continue;
     if (ln.length > 80 && postKey === 'grbl') longLines++;
-    if (/\bG2[01]\b/.test(ln)) units = true;
-    if (/\bG90\b/.test(ln)) absolute = true;
-    if (/\bM[34]\b/.test(ln)) spindleOn = true;
-    if (/\bM5\b/.test(ln)) spindleOn = false;
-    if (/\bG[123]\b/.test(ln) && !spindleOn) cutBeforeSpindle++;    const f = /F([\d.]+)/.exec(ln); if (f) maxF = Math.max(maxF, +f[1]);
+    const f = /F([\d.]+)/.exec(ln); if (f) maxF = Math.max(maxF, +f[1]);
     const s = /S([\d.]+)/.exec(ln); if (s) maxS = Math.max(maxS, +s[1]);
     if (postKey === 'grbl') { if (/\bM6\b/.test(ln)) unsupported.add('M6 (tool change)'); if (/\bG43\b/.test(ln)) unsupported.add('G43'); if (/\bG8[1-3]\b/.test(ln)) unsupported.add('drilling cycles G81–G83'); if (/^O\d/.test(ln)) unsupported.add('O program numbers'); if (/^%/.test(ln)) unsupported.add('% lines'); }
   }
   const inch = /\bG20\b/.test(code), k = inch ? 25.4 : 1;
-  if (!units) issues.push(['bad', 'No units command (G20/G21) — the machine could read mm as inches.']);
-  if (!absolute) issues.push(['bad', 'No G90 (absolute positioning).']);
-  if (cutBeforeSpindle) issues.push(['bad', `${cutBeforeSpindle} cutting move(s) happen before the spindle is turned on.`]);
+  issues.push(...inspectMotion(code)); // units, G90/G91, spindle state and bad numbers, read line by line like a controller
   if (unsupported.size) issues.push(['bad', `GRBL doesn’t understand: ${[...unsupported].join(', ')}. Switch the post to grblHAL or change the tool-change mode.`]);
   if (longLines) issues.push(['warn', `${longLines} line(s) are longer than GRBL’s 80-character limit.`]);
   if (lim.maxFeedXY && maxF * k > lim.maxFeedXY * 1.001) issues.push(['bad', `Feed F${maxF} is above your machine’s max ${lim.maxFeedXY} mm/min.`]);
   if (lim.maxRPM && maxS > lim.maxRPM) issues.push(['bad', `Spindle S${maxS} is above your max ${lim.maxRPM} rpm.`]);
   const env = $('#envCheck').textContent;
-  if (/Outside/.test(env)) issues.push(['warn', env.replace(/^✗\s*/, '') + ' — check your zero point and stock position.']);
+  if (/Outside/.test(env)) issues.push(['bad', env.replace(/^✗\s*/, '') + ' — check your zero point and stock position.']);
   if (P.toolChange === 'pause' && state.settings.toolChange === 'm6') issues.push(['warn', 'This post can’t do automatic tool changes; it will pause instead.']);
   if (!issues.length) issues.push(['ok', `Looks good for ${P.name || postKey}: units, positioning, spindle, feeds and speeds are all within your machine’s limits.`]);
   return issues;
