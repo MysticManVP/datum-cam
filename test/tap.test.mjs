@@ -31,7 +31,7 @@ assert.ok(/1\.25/.test(toolLabel(taps[4])) && /tap/.test(toolLabel(taps[4])));
 
 const run = params => {
   const warn = [];
-  const { q } = resolveParams('tap', { ...defs, ...params }, tool, {});
+  const { q } = resolveParams('tap', { ...defs, holeSelect: 'all detected', ...params }, tool, {});
   const H = buildHeightmap(T, { xmin: stock.xmin - 8, ymin: stock.ymin - 8, xmax: stock.xmax + 8, ymax: stock.ymax + 8 }, 0.2);
   return { out: runStrategy('tap', { H, tool, q, stock, part, warn, tris: T, holes: null, fixtures: [] }), warn, q };
 };
@@ -77,3 +77,25 @@ assert.ok(clamped.rpm <= 300 && clamped.rpm >= 100 && clamped.feed === Math.roun
 // the manual op cuts nothing
 assert.deepEqual(runStrategy('manual', { q: {}, tool: undefined }).moves, []);
 console.log('tap.test.mjs: all checks passed');
+
+// a spindle that can't run slowly enough to tap this pitch within the machine's feed limits: refuse, never post
+{
+  const H = buildHeightmap(T, { xmin: stock.xmin - 8, ymin: stock.ymin - 8, xmax: stock.xmax + 8, ymax: stock.ymax + 8 }, 0.2);
+  const tapAt = machine => { const { q } = resolveParams('tap', { ...defs, holeSelect: 'all detected' }, tool, machine); return runStrategy('tap', { H, tool, q, stock, part, warn: [], tris: T, holes: null, fixtures: [] }); };
+  assert.throws(() => tapAt({ minRPM: 8000, maxFeedXY: 5000, maxFeedZ: 1500 }), /can’t tap a 1.5 mm pitch/);
+  assert.ok(tapAt({ minRPM: 500, maxFeedXY: 5000, maxFeedZ: 1500 }).moves.length, 'a slow spindle can tap');
+  console.log('tap refuses when the spindle can’t go slow enough');
+}
+
+// by default only holes drilled for this tap are tapped (the demo's Ø9.95 hole is not an M10 tap-drill hole)
+{
+  assert.equal(defs.holeSelect, 'tap-drill size');
+  const H = buildHeightmap(T, { xmin: stock.xmin - 8, ymin: stock.ymin - 8, xmax: stock.xmax + 8, ymax: stock.ymax + 8 }, 0.2);
+  const tapWith = (t, holeSelect) => { const warn = []; const { q } = resolveParams('tap', { ...defs, holeSelect }, t, {}); return { out: runStrategy('tap', { H, tool: t, q, stock, part, warn, tris: T, holes: null, fixtures: [] }), warn }; };
+  let r = tapWith(tool, 'tap-drill size');
+  assert.equal(r.out.moves.filter(m => m.dwell).length, 0, 'M10 tap skips the Ø9.95 hole');
+  assert.ok(r.warn.some(w => /skipped 1 other hole/.test(w)));
+  r = tapWith({ ...tool, diameter: 12, pitch: 1.75 }, 'tap-drill size'); // M12: tap drill 10.2, within tolerance of 9.95
+  assert.equal(r.out.moves.filter(m => m.dwell).length, 1, 'M12 tap takes the Ø9.95 hole');
+  console.log('tap picks only tap-drill-size holes by default');
+}

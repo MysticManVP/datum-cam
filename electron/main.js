@@ -107,6 +107,12 @@ async function createWindow() {
   win.on('responsive', () => log('window responsive again'));
   // open external links in the normal browser, never inside the app
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // the window only ever shows this app's own page
+  const own = url => { try { const u = new URL(url); return u.port === String(port) && ['localhost', '127.0.0.1'].includes(u.hostname); } catch { return false; } };
+  win.webContents.on('will-navigate', (e, url) => { if (!own(url)) e.preventDefault(); });
+  win.webContents.on('will-attach-webview', e => e.preventDefault());
+  // web permissions: only copying to the clipboard (install commands) and full screen
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, cb) => cb(['clipboard-sanitized-write', 'fullscreen'].includes(permission)));
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i'))) win.webContents.toggleDevTools();
     if (input.type === 'keyDown' && (input.key === 'F5' || (input.control && input.key.toLowerCase() === 'r'))) win.webContents.reload();

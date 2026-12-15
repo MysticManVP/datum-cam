@@ -1,5 +1,56 @@
 // Automatic feature recognition on the part heightmap: holes, flat levels, pockets.
 import { NEG, contours, slopeDeg, label, area } from './field.js';
+import { sliceAbove, toMM } from './slice.js';
+
+// Least-squares circle through points (Kasa fit): { cx, cy, r, err } with err the largest distance off the circle.
+export function fitCircle(pts) {
+  const n = pts.length;
+  if (n < 6) return null;
+  let mx = 0, my = 0;
+  for (const [x, y] of pts) { mx += x; my += y; }
+  mx /= n; my /= n;
+  let suu = 0, svv = 0, suv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
+  for (const [x, y] of pts) {
+    const u = x - mx, v = y - my;
+    suu += u * u; svv += v * v; suv += u * v; suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u;
+  }
+  const det = suu * svv - suv * suv;
+  if (Math.abs(det) < 1e-12) return null;
+  const a = 0.5 * (suuu + suvv), b = 0.5 * (svvv + svuu);
+  const uc = (a * svv - b * suv) / det, vc = (b * suu - a * suv) / det;
+  const cx = mx + uc, cy = my + vc, r = Math.sqrt(uc * uc + vc * vc + (suu + svv) / n);
+  let err = 0;
+  for (const [x, y] of pts) err = Math.max(err, Math.abs(Math.hypot(x - cx, y - cy) - r));
+  return { cx, cy, r, err };
+}
+
+// The heightmap reads holes about one grid cell small (it pads walls so none are missed). When the mesh is
+// available, measure each hole on an exact slice just below its rim instead.
+export function refineHoles(holes, tris) {
+  if (!tris || !holes.length) return holes;
+  return holes.map(h => {
+    try {
+      const z = h.top - Math.min(0.3, Math.max(0.02, (h.top - h.bottom) / 3));
+      const r0 = h.diameter / 2;
+      // slice points around the detected hole, from whichever loop they are on (meshes with T-junctions
+      // can join a hole's outline to a neighbour's through a zero-width spike)
+      const near = [];
+      for (const loop of sliceAbove(tris, z).map(toMM)) for (const p of loop) {
+        const d = Math.hypot(p[0] - h.x, p[1] - h.y);
+        if (d > r0 * 0.7 && d < r0 * 1.3 + 0.2) near.push(p);
+      }
+      let c = fitCircle(near);
+      if (c && c.err > Math.max(0.02, c.r * 0.02)) c = fitCircle(near.filter(([x, y]) => Math.abs(Math.hypot(x - c.cx, y - c.cy) - c.r) < Math.max(0.05, c.r * 0.05)));
+      if (!c || c.err > Math.max(0.02, c.r * 0.02)) return h;
+      if (Math.hypot(c.cx - h.x, c.cy - h.y) > Math.max(0.3, r0 * 0.2) || Math.abs(c.r - r0) > Math.max(0.2, r0 * 0.15)) return h;
+      // the points must go all the way round (not one side of a bigger shape)
+      const seen = new Set(near.filter(([x, y]) => Math.abs(Math.hypot(x - c.cx, y - c.cy) - c.r) < 0.05)
+        .map(([x, y]) => Math.floor((Math.atan2(y - c.cy, x - c.cx) + Math.PI) / (2 * Math.PI) * 24) % 24));
+      if (seen.size < 22) return h;
+      return { ...h, x: +c.cx.toFixed(4), y: +c.cy.toFixed(4), diameter: +(2 * c.r).toFixed(4) };
+    } catch { return h; }
+  });
+}
 
 export function flatLevels(h, minAreaMM2 = 4) {
   const slope = slopeDeg(h);

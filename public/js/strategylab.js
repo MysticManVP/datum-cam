@@ -73,7 +73,8 @@ export function revision(state, ops) {
 }
 
 // Side-by-side cards; resolves to the chosen row, or null to keep the original.
-export function chooseTrial(rows, esc, fmt) {
+// same: options left out because they made exactly the same toolpaths as one shown.
+export function chooseTrial(rows, esc, fmt, same = []) {
   const dlg = document.createElement('dialog');
   dlg.className = 'lab-dialog';
   dlg.innerHTML = `<form method="dialog">
@@ -81,6 +82,7 @@ export function chooseTrial(rows, esc, fmt) {
       <label>Seconds per tool change <input type="number" min="0" max="3600" value="0" style="width:84px"></label>
       <button value="cancel" autofocus>Keep original</button></header>
     <p>Times are the engine's estimates plus the tool-change allowance. Check what each option covers and the stock it leaves before choosing.</p>
+    ${same.length ? `<p>Not shown, because they made exactly the same toolpaths: ${esc(same.join(', '))}.</p>` : ''}
     <section></section></form>`;
   const line = (label, value) => `<div class="lab-line"><span>${label}</span><b>${esc(String(value))}</b></div>`;
   const render = perChange => {

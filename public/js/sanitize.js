@@ -1,0 +1,94 @@
+// Cleans data that comes from outside the running app (saved projects, project and bundle files, tool
+// libraries, AI answers) before it is used: numbers become numbers, names lose control characters and are
+// capped, ids are plain, unknown fields are dropped. The page also escapes what it shows; this is the second
+// layer, and it keeps line breaks out of names that end up in G-code comments.
+
+const finite = (v, def) => { const n = Number(v); return v !== '' && v !== null && v !== undefined && Number.isFinite(n) ? n : def; };
+export const cleanName = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
+export const safeId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) ? id : null;
+const oneOf = (v, list, def) => list.includes(v) ? v : def;
+const nums = (a, n, def) => Array.isArray(a) && a.length >= n ? a.slice(0, n).map((v, i) => finite(v, def[i])) : def;
+
+// A parameter value: numbers, short strings ('auto', option names), booleans, or point lists.
+function cleanValue(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'boolean' || v === null) return v;
+  if (typeof v === 'string') return cleanName(v, 2000); // custom G-code text can be long
+  if (Array.isArray(v)) return v.slice(0, 5000).map(p => Array.isArray(p) ? p.slice(0, 3).map(x => finite(x, 0)) : finite(p, 0));
+  return null;
+}
+
+const FEED_KEYS = ['rpm', 'feed', 'plunge', 'ramp'];
+export function cleanFeeds(f) {
+  const o = {};
+  for (const k of FEED_KEYS) if (f && Object.hasOwn(f, k)) { const v = finite(f[k], null); if (v !== null && v >= 0) o[k] = v; }
+  if (f && ['off', 'air', 'mist', 'flood'].includes(f.coolant)) o.coolant = f.coolant;
+  if (f && typeof f.confidence === 'string') o.confidence = cleanName(f.confidence, 120);
+  return o;
+}
+
+// ops: the OPS table (operation types and their parameter keys); newId(): a fresh id
+export function cleanOp(op, ops, newId) {
+  if (!op || typeof op !== 'object' || !Object.hasOwn(ops, op.type)) return null;
+  const allowed = new Set(ops[op.type].params.map(p => p.key)), params = {};
+  for (const [k, v] of Object.entries(op.params || {})) if (allowed.has(k)) params[k] = cleanValue(v);
+  return {
+    id: safeId(op.id) || newId(), type: op.type, name: cleanName(op.name) || ops[op.type].name,
+    toolId: safeId(op.toolId), params, feeds: cleanFeeds(op.feeds), feedsAuto: op.feedsAuto !== false,
+    visible: op.visible !== false, reason: cleanName(op.reason, 600),
+  };
+}
+
+const cleanStock = (s, def, origins) => ({
+  ...def, mode: oneOf(s?.mode, ['offset', 'fixed'], def.mode),
+  side: finite(s?.side, def.side), top: finite(s?.top, def.top), bottom: finite(s?.bottom, def.bottom),
+  fixed: nums(s?.fixed, 3, def.fixed), wcs: oneOf(s?.wcs, origins, def.wcs),
+});
+const cleanFixtures = list => (Array.isArray(list) ? list : []).slice(0, 50).map(f => ({
+  kind: f?.kind === 'keep-out' ? 'keep-out' : 'clamp', name: cleanName(f?.name, 40) || 'Clamp', enabled: f?.enabled !== false,
+  x: finite(f?.x, 0), y: finite(f?.y, 0), w: finite(f?.w, 10), l: finite(f?.l, 10), h: finite(f?.h, 10),
+}));
+const WORK_OFFSETS = ['G54', 'G55', 'G56', 'G57', 'G58', 'G59'];
+
+// A saved project (localStorage or a project / bundle file). ctx: { ops, newId, defaultStock, origins }
+export function cleanProject(p, { ops, newId, defaultStock, origins }) {
+  if (!p || typeof p !== 'object') return null;
+  const stock = cleanStock(p.stock, defaultStock, origins);
+  const opList = list => (Array.isArray(list) ? list : []).slice(0, 500).map(o => cleanOp(o, ops, newId)).filter(Boolean);
+  const out = {
+    stock, material: cleanName(p.material, 60) || undefined, fixtures: cleanFixtures(p.fixtures),
+    placement: Array.isArray(p.placement) ? nums(p.placement, 2, [0, 0]) : null, ops: opList(p.ops),
+    chat: (Array.isArray(p.chat) ? p.chat : []).slice(-60).map(m => ({ role: oneOf(m?.role, ['ai', 'user', 'sys'], 'sys'), text: cleanName(m?.text, 8000) })),
+    part: p.part && typeof p.part === 'object' ? { name: cleanName(p.part.name, 200), units: oneOf(p.part.units, ['mm', 'cm', 'm', 'inch'], 'mm'),
+      upAxis: oneOf(p.part.upAxis, ['Z', 'Y'], 'Z'), rotation: nums(p.part.rotation, 3, [0, 0, 0]) } : null,
+    activeSetup: safeId(p.activeSetup),
+  };
+  if (Array.isArray(p.setups)) out.setups = p.setups.slice(0, 20).map(su => ({
+    id: safeId(su?.id) || newId(), name: cleanName(su?.name, 60) || 'Setup', workOffset: oneOf(su?.workOffset, WORK_OFFSETS, 'G54'),
+    flipped: !!su?.flipped, rotation: nums(su?.rotation, 3, [0, 0, 0]), stock: cleanStock(su?.stock, defaultStock, origins),
+    fixtures: cleanFixtures(su?.fixtures), placement: Array.isArray(su?.placement) ? nums(su.placement, 2, [0, 0]) : null,
+    selected: safeId(su?.selected) || 'setup', ops: opList(su?.ops),
+  }));
+  return out;
+}
+
+// A tool from a saved or imported library. types: allowed tool types.
+// Plain values only (numbers, booleans, short strings), one level of nesting (the tool holder).
+function plain(obj, depth) {
+  const o = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (typeof v === 'number') { if (Number.isFinite(v)) o[k] = v; }
+    else if (typeof v === 'boolean') o[k] = v;
+    else if (typeof v === 'string') o[k] = cleanName(v, 120);
+    else if (depth > 0 && v && typeof v === 'object' && !Array.isArray(v)) o[k] = plain(v, depth - 1);
+  }
+  return o;
+}
+export function cleanTool(t, types, newId) {
+  if (!t || typeof t !== 'object' || !types.includes(t.type)) return null;
+  const o = plain(t, 1);
+  o.id = safeId(t.id) || newId();
+  if (!(o.diameter > 0)) return null;
+  return o;
+}

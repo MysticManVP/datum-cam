@@ -24,6 +24,11 @@ if (process.env.DATUM_REQUEST_LOG) {
     next();
   });
 }
+// Only this computer's own addresses (blocks DNS rebinding: a website whose name points at 127.0.0.1).
+app.use((req, res, next) => {
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) return res.status(403).type('text').send('Forbidden host');
+  next();
+});
 // Only this app's own page may call the API (blocks other websites from using your AI login).
 app.use('/api', (req, res, next) => {
   const origin = req.get('origin');

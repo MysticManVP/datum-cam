@@ -242,7 +242,9 @@ export function updateRouter({ version, onQuit, mode } = {}) {
       emit({ type: 'progress', received, total });
       if (asset.size && received !== asset.size) throw new Error('The download was incomplete. Please try again.');
       const m = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest || '');
-      if (m && hash.digest('hex') !== m[1].toLowerCase()) throw new Error('The downloaded file failed its safety check. Please try again.');
+      // GitHub publishes a SHA-256 for every release file; never run a download that can't be checked
+      if (!m) throw new Error('This release has no checksum, so it can’t be checked. Download it from the GitHub releases page instead.');
+      if (hash.digest('hex') !== m[1].toLowerCase()) throw new Error('The downloaded file failed its safety check. Please try again.');
 
       const script = path.join(os.tmpdir(), `datum-cam-update-${process.pid}.ps1`);
       const body = useInstaller ? buildInstallerScript({ pid: process.pid, setup: tmp }) : buildScript({ pid: process.pid, exe, tmp });

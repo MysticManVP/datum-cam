@@ -142,7 +142,9 @@ function killTree(child) {
 function run(cmd, args, { input, cwd, timeoutMs = 600000, onLine, onStderr, signal }) {
   return new Promise((resolve, reject) => {
     const needsShell = isWin && /\.(cmd|bat)$/i.test(cmd);
-    const child = spawn(needsShell ? `"${cmd}"` : cmd, args, {
+    // through cmd.exe: quote every argument with spaces or special characters (paths, the model name)
+    const quote = a => /[\s"&|<>^%(),;!]/.test(a) ? `"${String(a).replace(/"/g, '""')}"` : a;
+    const child = spawn(needsShell ? `"${cmd}"` : cmd, needsShell ? args.map(quote) : args, {
       cwd, env: subscriptionEnv(), shell: needsShell, windowsHide: true,
     });
     let out = '', err = '', buf = '', done = false;
@@ -214,7 +216,7 @@ async function askClaude(prompt, images, model, { emit = () => {}, signal } = {}
         files.map(f => `- ${f.file}  (${f.name})`).join('\n') + `\n\n` + prompt;
     }
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--no-session-persistence',
-      '--tools', 'Read', '--allowedTools', 'Read', '--add-dir', dir];
+      '--tools', 'Read', '--allowedTools', 'Read(./**)', '--add-dir', dir]; // Read only inside the screenshot folder (cwd)
     if (model) args.push('--model', model);
     const w = textWatcher(emit);
     let result = null, isError = false;
@@ -334,7 +336,7 @@ async function askGemini(prompt, images, model, { emit = () => {}, signal } = {}
         files.map(f => `- ${f.file}  (${f.name})`).join('\n') + `\n\n` + prompt;
     }
     // Windows command lines max out near 32k chars; hand very long prompts over as a file.
-    if (full.length > 20000) {
+    if (full.length > 20000 || (isWin && /\.(cmd|bat)$/i.test(cmd))) { // (a .cmd runs through cmd.exe, which would parse the prompt)
       const pf = path.join(dir, 'prompt.md');
       fs.writeFileSync(pf, full);
       full = `Read the file ${pf} and follow the instructions in it exactly. Reply with only the answer it asks for.`;
@@ -362,6 +364,7 @@ async function askGemini(prompt, images, model, { emit = () => {}, signal } = {}
 }
 
 export async function ask({ provider = 'claude', prompt, images = [], model }, opts = {}) {
+  if (model != null && model !== '' && !/^[A-Za-z0-9._:\/\[\]-]{1,80}$/.test(String(model))) throw new Error('Invalid model name');
   if (!prompt) throw new Error('prompt is required');
   if (provider === 'gemini') return askGemini(prompt, images, model, opts);
   return provider === 'codex' ? askCodex(prompt, images, model, opts) : askClaude(prompt, images, model, opts);

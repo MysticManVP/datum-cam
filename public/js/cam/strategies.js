@@ -3,7 +3,8 @@ import {
   NEG, clMap, distanceTo, signedDistance, contours, sample, sampleArr, maskAt, label, slopeDeg,
   densify, clipPolyline, simplify, polyLength,
 } from './field.js';
-import { detectHoles, flatLevels } from './features.js';
+import { detectHoles, refineHoles, flatLevels } from './features.js';
+import { threadForHole, holeFitsTap } from './threads.js';
 import { RAPID, CUT, PLUNGE, RAMP } from './link.js';
 import { sliceAbove, offsetRegion, toLoops, outersOnly, boolOp, rectPath, diskPath, offsetRaw, areaMM2, splitRegion, clipOpen, inRegion, toMM, cleanPaths, dropSmall, SCALE } from './slice.js';
 
@@ -105,6 +106,8 @@ export function resolveParams(type, p, tool, m) {
   q.stepdown = Math.max(q.stepdown, 0.01);
   // deepest cut one pass may take: machine depth limits, and never more than the cutting flutes (0.5 mm spare)
   q._maxDOC = Math.min(maxDOC, tool.fluteLength > 0 ? tool.fluteLength - 0.5 : Infinity);
+  q._minRPM = Number(m.minRPM) > 0 ? Number(m.minRPM) : 0;
+  q._maxTapFeed = Math.min(Number(m.maxFeedZ) > 0 ? Number(m.maxFeedZ) : Infinity, Number(m.maxFeedXY) > 0 ? Number(m.maxFeedXY) : Infinity);
   q.springPasses = Math.max(0, Math.round(num(p.springPasses) ?? ({ contour2d: 1, contour: 1, bore: 1, pocket2d: 1 }[type] ?? 0)));
   q.stepUps = ['adaptive', 'adaptive2d'].includes(type) ? Math.max(0, Math.round(num(p.stepUps) ?? (q.stepdown > 1.5 ? 2 : 0))) : 0;
   q.stayDown = num(p.stayDown) ?? q.stepover * 2.2;
@@ -596,7 +599,7 @@ function face(ctx) {
   const R = tool.diameter / 2, so = q.stepover;
   const top = q.top ?? stock.zmax, bottom = q.bottom ?? Math.min(stock.zmax, part.zmax) + q.axialLeave;
   const levels = top - bottom > 1e-3 ? levelsFrom(top, bottom, q.stepdown) : [bottom];
-  const ext = R + (Number(q.passExtension) || 2);
+  const ext = R + (q.passExtension === '' || q.passExtension == null || !Number.isFinite(Number(q.passExtension)) ? 2 : Math.max(0, Number(q.passExtension))); // 0 is allowed
   const a = (Number(q.angle) || 0) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), vx = -uy, vy = ux;
   const cs = [[stock.xmin, stock.ymin], [stock.xmax, stock.ymin], [stock.xmax, stock.ymax], [stock.xmin, stock.ymax]];
   const us = cs.map(c => c[0] * ux + c[1] * uy), vs = cs.map(c => c[0] * vx + c[1] * vy);
@@ -951,7 +954,7 @@ function holeList(ctx) {
       return { x: +p[0], y: +p[1], diameter: tool.diameter, top: q.top ?? (h > NEG ? h : stock.zmax), bottom: q.bottom ?? part.zmin, through: q.bottom == null };
     });
   }
-  let holes = ctx.holes || (ctx.holes = detectHoles(H, part));
+  let holes = ctx.holes || (ctx.holes = refineHoles(detectHoles(H, part), ctx.tris));
   if (q.holeSelect === 'diameter range') holes = holes.filter(h => h.diameter >= (Number(q.minDia) || 0) && h.diameter <= (Number(q.maxDia) || 1e9));
   return holes.map(h => ({ ...h, top: q.top ?? h.top, bottom: q.bottom ?? h.bottom }));
 }
@@ -1028,7 +1031,18 @@ function drill(ctx) {
 
 function tap(ctx) {
   const { tool, q, stock } = ctx;
-  const holes = orderHoles(holeList(ctx), !!ctx.q.shortRoute);
+  // the feed must be exactly rpm × pitch: if even the slowest spindle speed needs a feed the machine can't
+  // reach, the tap would lose sync with its thread and break
+  const pitch = Number(tool.pitch) > 0 ? Number(tool.pitch) : 1;
+  if (q._minRPM && q._minRPM * pitch > q._maxTapFeed + 1e-6)
+    throw new Error(`This machine can’t tap a ${pitch} mm pitch: its slowest spindle speed (${q._minRPM} rpm) needs a feed of ${Math.round(q._minRPM * pitch)} mm/min, above its ${q._maxTapFeed} mm/min limit. Use Thread milling or tap by hand.`);
+  let holes = holeList(ctx);
+  if (q.holeSelect === 'tap-drill size') {
+    const fit = holes.filter(h => holeFitsTap(h.diameter, tool.diameter, pitch));
+    if (fit.length < holes.length) ctx.warn.push(`Tapping ${fit.length} hole(s) drilled for this tap (Ø${+(tool.diameter - pitch).toFixed(2)} mm); skipped ${holes.length - fit.length} other hole(s)`);
+    holes = fit;
+  }
+  holes = orderHoles(holes, !!ctx.q.shortRoute);
   if (!holes.length) ctx.warn.push('No holes found for tapping');
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const dwell = q.dwell === '' || q.dwell == null || Number.isNaN(Number(q.dwell)) ? 0.3 : Math.max(0, Number(q.dwell));
@@ -1128,32 +1142,51 @@ function circular(ctx) {
 
 function thread(ctx) {
   const { tool, q, stock } = ctx;
-  const R = tool.diameter / 2, pitch = Number(q.pitch) || 1;
+  const R = tool.diameter / 2;
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
+  const internal = q.internal !== false;
+  const userDia = Number(q.threadDia) > 0 ? Number(q.threadDia) : 0;
+  const userPitch = q.pitch !== 'auto' && Number(q.pitch) > 0 ? Number(q.pitch) : 0;
+  const passes = Math.min(8, Math.max(1, Math.round(Number(q.radialPasses) || 1)));
+  // right-hand internal, bottom-up = CCW (climb); left-hand reverses
+  const ccw = (q.rightHand !== false) === internal;
   const moves = [];
   const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2] });
-  for (const h of orderHoles(holeList(ctx), !!ctx.q.shortRoute)) {
-    const Dm = Number(q.threadDia) > 0 ? Number(q.threadDia) : h.diameter;
-    const internal = q.internal !== false;
-    const rh = internal ? Dm / 2 - R : Dm / 2 + R;
-    if (internal && rh <= 0.05) { ctx.warn.push(`Thread Ø${Dm} too small for Ø${tool.diameter} thread mill`); continue; }
+  let skipped = 0;
+  for (const h of orderHoles(holeList(ctx), !!q.shortRoute)) {
+    // what to cut: the user's size, else the standard thread whose tap drill matches this hole
+    const std = threadForHole(h.diameter, q.threadStd);
+    const Dm = userDia || (internal && std ? std.major : 0);
+    const pitch = userPitch || (std && (!userDia || Math.abs(userDia - std.major) < 0.05) ? std.pitch : 0) || Number(tool.pitch) || 0;
+    if (internal && q.holeSelect === 'tap-drill size' && !(userDia ? Math.abs(h.diameter - (userDia - (pitch || 1))) <= Math.max(0.2, userDia * 0.04) : std)) { skipped++; continue; }
+    if (!Dm || !pitch) { ctx.warn.push(`Hole Ø${+h.diameter.toFixed(2)}: no standard thread for this size — set the thread diameter and pitch`); continue; }
+    if (Number(tool.pitch) > 0 && Math.abs(Number(tool.pitch) - pitch) > 1e-3) ctx.warn.push(`This thread mill is made for ${tool.pitch} mm pitch, the thread is ${pitch} mm`);
+    if (internal && tool.diameter > h.diameter - 0.2) { ctx.warn.push(`Ø${tool.diameter} thread mill is too big for the Ø${+h.diameter.toFixed(2)} hole (needs under Ø${+(h.diameter - 0.2).toFixed(2)})`); continue; }
+    const rFinal = internal ? Dm / 2 - R : Dm / 2 + R;
+    if (internal && rFinal <= 0.05) { ctx.warn.push(`Thread Ø${Dm} too small for Ø${tool.diameter} thread mill`); continue; }
+    // radial steps from the hole wall (internal) or the stock (external) to full thread depth
+    const rWall = internal ? Math.max(0.02, h.diameter / 2 - R) : rFinal + 0.54 * pitch * 2;
+    const radii = Array.from({ length: passes }, (_, k) => rWall + (rFinal - rWall) * (k + 1) / passes);
+    if (q.springPass !== false) radii.push(rFinal);
     const len = Number(q.threadDepth) > 0 ? Number(q.threadDepth) : (h.top - h.bottom);
-    const zTop = h.top, zBot = h.top - len;
-    // right-hand internal, bottom-up = CCW (climb); left-hand reverses
-    const ccw = (q.rightHand !== false) === internal;
-    const start = internal ? [h.x, h.y] : [h.x + rh + R + 1, h.y];
-    if (!moves.length) M(RAPID, [start[0], start[1], safeZ]);
-    M(RAPID, [start[0], start[1], retractZ]);
-    M(RAPID, [start[0], start[1], Math.max(zTop, stock.zmax) + 1]);
-    M(PLUNGE, [start[0], start[1], zBot]);
-    // lead-in quarter arc
-    for (let s = 1; s <= 12; s++) { const t = s / 12; M(RAMP, [start[0] + (h.x + rh - start[0]) * t, h.y + (internal ? Math.sin(t * Math.PI / 2) * rh * 0.3 * (1 - t) : 0), zBot]); }
-    for (const p of helixPts(h.x, h.y, rh, zBot, zTop, pitch, ccw)) M(CUT, p);
-    const l = moves[moves.length - 1];
-    M(CUT, [internal ? h.x : l.x + 1, internal ? h.y : l.y, l.z]);
+    const zTop = h.top, zBot = Math.max(h.bottom, h.top - len) + (h.through ? 0 : 0.2); // blind: stay off the floor
+    const centre = internal ? [h.x, h.y] : [h.x + rFinal + R + 1, h.y];
+    if (!moves.length) M(RAPID, [centre[0], centre[1], safeZ]);
+    M(RAPID, [centre[0], centre[1], retractZ]);
+    M(RAPID, [centre[0], centre[1], Math.max(zTop, stock.zmax) + 1]);
+    for (const r of radii) {
+      M(PLUNGE, [centre[0], centre[1], zBot]);
+      // lead-in arc from the centre to the thread radius, then one pitch per turn up to the top
+      for (let s = 1; s <= 12; s++) { const t = s / 12; M(RAMP, [centre[0] + (h.x + r - centre[0]) * t, h.y + (internal ? Math.sin(t * Math.PI / 2) * r * 0.3 * (1 - t) : 0), zBot]); }
+      for (const p of helixPts(h.x, h.y, r, zBot, zTop, pitch, ccw)) M(CUT, p);
+      const l = moves[moves.length - 1];
+      M(CUT, [internal ? h.x : l.x + 1, internal ? h.y : l.y, l.z]); // back to the centre before the next pass
+    }
     M(RAPID, [moves[moves.length - 1].x, moves[moves.length - 1].y, retractZ]);
   }
+  if (skipped) ctx.warn.push(`Skipped ${skipped} hole(s) that aren’t a tap-drill size for ${q.threadStd || 'ISO metric coarse'} threads`);
   if (moves.length) { const l = moves[moves.length - 1]; M(RAPID, [l.x, l.y, safeZ]); }
+  else ctx.warn.push('No holes to thread');
   return { moves };
 }
 
@@ -1676,7 +1709,7 @@ export function runStrategy(type, ctx) {
       return { passes, cl: fp.Cl, stayDown: q.stayDown, ordered: 'level' };
     }
     case 'steepShallow': {
-      const t = Number(q.threshold) || 40;
+      const t = q.threshold === '' || q.threshold == null || !Number.isFinite(Number(q.threshold)) ? 40 : Math.min(90, Math.max(0, Number(q.threshold))); // 0 is a valid angle
       const fpS = finishPrep({ ...ctx, q: { ...q, minSlope: 0, maxSlope: t + 2 } });
       const shallow = q.shallowMode === 'parallel' ? rasterPasses(ctx, fpS, 45, true) : scallopPasses(ctx, fpS);
       const fpA = finishPrep({ ...ctx, q: { ...q, minSlope: 0, maxSlope: 90 } });

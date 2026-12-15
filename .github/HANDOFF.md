@@ -20,7 +20,7 @@ Read this whole file first. It covers what the project is, how the owner wants y
 | UI / logic | `public/js/app.js` (job tools block near the end: review, undo/redo, search, Strategy Lab), `strategylab.js`, `replay.js` (GPU replay), `viewer.js`, `sim.js`, `checks.js` (clamp, export and G-code safety checks), `ops.js`, `post.js`, `order.js`, `tools.js`, `templates.js`, `machinemodel.js`, `updater.js`, `ncsender.js`, `loaders.js` |
 | Display (new in v2.2) | `public/js/display/cadmesh.js`, `edges.js`, `simedges.js` |
 | Build / release | `package.json` (electron-builder config), `.github/workflows/release.yml`, `release-notes/vX.Y.Z.md` |
-| Tests | `test/*.test.mjs`. `npm test` runs all of them. `npm run test:desktop` runs the job tools in a hidden window with faked AI. |
+| Tests | `test/*.test.mjs`. `npm test` runs all of them. `npm run test:desktop` runs the job tools in a hidden window with faked AI. `npm run test:stress` runs every strategy on `samples/test-bracket.stl` (made by `scripts/make-test-part.mjs`) and checks for gouges. `npx electron test/walkthrough.mjs --ai --out=folder` runs a whole job with a real AI plan and saves screenshots. |
 
 ## 2. How the owner wants you to work (important)
 - **They are not a programmer.**

@@ -11,9 +11,9 @@
   <link rel="stylesheet" href="/vendor/fonts/ibm-plex-mono/400.css" />
   <link rel="stylesheet" href="/css/app.css" />
   <link rel="stylesheet" href="/css/workspace.css" />
-  <script type="importmap">
-    { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }
-  </script>
+  <!-- Only this app's own files may run: no inline scripts or event handlers, so injected HTML can't run code. The hash is the import map below: change both together. 'unsafe-eval' is for the STEP/IGES reader (WebAssembly loader). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-KA/zsLaTuvGhzsxWFGDiC7udS111oQdegymZtI7sWIM=' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <script type="importmap">{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }</script>
 </head>
 <body>
   <header class="topbar">

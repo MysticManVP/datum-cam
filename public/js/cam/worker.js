@@ -4,7 +4,8 @@
 import { buildHeightmap, cloneGrid, sample, NEG, toolProfile } from './field.js';
 import { runStrategy, resolveParams } from './strategies.js';
 import { link, orderPasses, orderLevels, orderGroups, packMoves } from './link.js';
-import { partSummary } from './features.js';
+import { partSummary, refineHoles } from './features.js';
+import { threadForHole } from './threads.js';
 import { holderGeom } from '../tools.js';
 
 let model = null;          // { tris: Float32Array, bounds }
@@ -458,7 +459,10 @@ self.onmessage = (e) => {
       if (!model) throw new Error('No part loaded');
       const res = Math.max(0.1, Math.sqrt((msg.stock.xmax - msg.stock.xmin) * (msg.stock.ymax - msg.stock.ymin) / 400000));
       const h = heightmap(msg.stock, 2, res);
-      self.postMessage({ id: msg.id, ok: true, summary: partSummary(h, model.bounds, msg.stock) });
+      const summary = partSummary(h, model.bounds, msg.stock);
+      // exact sizes from the mesh; holes drilled to a tap-drill size are marked with their thread
+      summary.holes = refineHoles(summary.holes, model.tris).map(h => { const t = threadForHole(h.diameter); return t ? { ...h, tapDrillFor: `${t.name}×${t.pitch}` } : h; });
+      self.postMessage({ id: msg.id, ok: true, summary });
     } else if (msg.cmd === 'generate') {
       const r = generate(msg);
       self.postMessage({ id: msg.id, ok: true, ...r }, [r.moves.buffer]);

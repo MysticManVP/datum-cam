@@ -7,6 +7,8 @@ import { DEFAULT_TOOLS, TOOL_TYPES, MATERIALS, RIGIDITY, calcFeeds, clampFeeds, 
 import { POSTS, postProcess, estimateTime, bounds as moveBounds } from './post.js';
 import { StockSim, Timeline, COMPARE_LEGEND } from './sim.js';
 import { requireComplete, sweptBox, inspectMotion } from './checks.js';
+import { threadForHole } from './cam/threads.js';
+import { cleanProject, cleanTool, cleanName, cleanFeeds } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial } from './strategylab.js';
 import { stockReplay } from './replay.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
@@ -24,7 +26,7 @@ import { TEMPLATE_FORMAT, findMatchingTool, resetPartParams, makeTemplate, valid
 import { sliceAbove, offsetRegion, SCALE as SLICE_SCALE } from './cam/slice.js';
 
 const $ = s => document.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 9);
 const fmtTime = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`; };
 let movePartOn = false;   // Setup → Position on machine: dragging the part on the bed
@@ -202,6 +204,7 @@ async function restore() {
   try {
     const old = JSON.parse(localStorage.getItem('aicam.v1') || 'null');   // single-project format from earlier versions
     const g = JSON.parse(localStorage.getItem('datum.global') || 'null') || old;
+    if (g && Array.isArray(g.tools)) { g.tools = g.tools.map(t => cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid())).filter(Boolean); if (!g.tools.length) delete g.tools; }
     if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) } }
       : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
     const mf = await store.get('machineFile');
@@ -243,7 +246,8 @@ async function switchProject(id) {
   } else {
     Object.assign(state, freshProject());
     viewer.setPart(null);
-    const saved = JSON.parse(localStorage.getItem('datum.project.' + id) || 'null');
+    const saved = cleanProject(JSON.parse(localStorage.getItem('datum.project.' + id) || 'null'),
+      { ops: OPS, newId: uid, defaultStock: DEFAULT_STOCK(), origins: Object.keys(ZERO_SPOTS) });
     if (saved) {
       state.stock = { ...DEFAULT_STOCK(), ...(saved.stock || {}) };
       if (saved.material) state.material = saved.material;
@@ -417,7 +421,7 @@ async function gatherSetups() {
 
 function renderProjectTabs() {
   const el = $('#projTabs');
-  el.innerHTML = projects.list.map(p => `<div class="ptab ${p.id === projects.active ? 'on' : ''}" data-id="${p.id}" title="${esc(p.name)} — double-click to rename"><span class="pname">${esc(p.name)}</span><button class="px" data-x="${p.id}" title="Delete project">${icon('close', 12)}</button></div>`).join('')
+  el.innerHTML = projects.list.map(p => `<div class="ptab ${p.id === projects.active ? 'on' : ''}" data-id="${esc(p.id)}" title="${esc(p.name)} — double-click to rename"><span class="pname">${esc(p.name)}</span><button class="px" data-x="${esc(p.id)}" title="Delete project">${icon('close', 12)}</button></div>`).join('')
     + `<button class="ptab-add" id="ptabAdd" title="New project">${icon('plus', 16)}</button>`;
   el.querySelectorAll('.ptab').forEach(t => {
     t.onclick = e => { if (!e.target.closest('.px')) switchProject(t.dataset.id); };
@@ -555,7 +559,7 @@ function feedsFor(type, tool, ae) {
 // ------------------------------------------------------------------ operations timeline (bottom bar)
 function renderTimeline() {
   const el = $('#timeline'); if (!el) return;
-  el.innerHTML = state.ops.map((o, i) => `<div class="tl-chip ${state.selected === o.id ? 'sel' : ''} ${failed(o) ? 'err' : ''} ${o.visible === false ? 'off' : ''}" data-id="${o.id}" title="${esc(o.name)}${o.stats ? ' · ' + fmtTime(o.stats.seconds) : ''} — click to select, double-click to simulate">${icon(OPS[o.type]?.icon, 13)}<span class="tl-n">${i + 1}</span><span>${esc(o.name)}</span></div>`).join('');
+  el.innerHTML = state.ops.map((o, i) => `<div class="tl-chip ${state.selected === o.id ? 'sel' : ''} ${failed(o) ? 'err' : ''} ${o.visible === false ? 'off' : ''}" data-id="${esc(o.id)}" title="${esc(o.name)}${o.stats ? ' · ' + fmtTime(o.stats.seconds) : ''} — click to select, double-click to simulate">${icon(OPS[o.type]?.icon, 13)}<span class="tl-n">${i + 1}</span><span>${esc(o.name)}</span></div>`).join('');
   el.querySelectorAll('.tl-chip').forEach(c => { c.onclick = () => select(c.dataset.id); c.ondblclick = () => { const op = opById(c.dataset.id); if (op) startSim([op]); }; });
   el.querySelector('.tl-chip.sel')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   const cnt = $('#browserCount'); if (cnt) cnt.textContent = state.ops.length ? `${state.ops.length} ops` : '';
@@ -681,7 +685,7 @@ function renderOpProps(P, op) {
   if (tab === 'Tool' && !noTool) {
     const compatible = state.tools.filter(t => def.tools.includes(t.type));
     const others = state.tools.filter(t => !def.tools.includes(t.type));
-    body += `<div class="fields"><label>Tool</label><select id="f_tool" class="wide" style="grid-column:1/-1">${[...compatible, ...others].map(t => `<option value="${t.id}" ${t.id === op.toolId ? 'selected' : ''}>${esc(toolLabel(t))} — ${esc(t.name || '')}${def.tools.includes(t.type) ? '' : ' (not typical)'}</option>`).join('')}</select></div>`;
+    body += `<div class="fields"><label>Tool</label><select id="f_tool" class="wide" style="grid-column:1/-1">${[...compatible, ...others].map(t => `<option value="${esc(t.id)}" ${t.id === op.toolId ? 'selected' : ''}>${esc(toolLabel(t))} — ${esc(t.name || '')}${def.tools.includes(t.type) ? '' : ' (not typical)'}</option>`).join('')}</select></div>`;
     if (tool) body += `<div class="box tool-card">${icon('tools', 22)}<div><b>${esc(tool.name || toolLabel(tool))}</b><div class="meta" style="color:var(--muted);font-size:12px">${TOOL_TYPES[tool.type]} · Ø${tool.diameter} · ${tool.flutes || '?'} flutes · flute ${tool.fluteLength || '?'} mm</div></div></div>`;
     const f = op.feeds || {};
     const fp = [
@@ -780,13 +784,13 @@ function renderSetupProps(P) {
       <label>Material</label><select id="sMat">${Object.keys(MATERIALS).map(m => `<option ${m === state.material ? 'selected' : ''}>${m}</option>`).join('')}</select>
       <label>Stock mode</label><select id="sMode"><option value="offset" ${s.mode === 'offset' ? 'selected' : ''}>Relative size box</option><option value="fixed" ${s.mode === 'fixed' ? 'selected' : ''}>Fixed size box</option></select>
       ${s.mode === 'offset' ? `
-      <label>Side offset</label><div class="unit"><input id="sSide" value="${s.side}" /><span>mm</span></div>
-      <label>Top offset</label><div class="unit"><input id="sTop" value="${s.top}" /><span>mm</span></div>
-      <label>Bottom offset</label><div class="unit"><input id="sBot" value="${s.bottom}" /><span>mm</span></div>` : `
-      <label>Width (X)</label><div class="unit"><input id="sW" value="${s.fixed[0]}" /><span>mm</span></div>
-      <label>Depth (Y)</label><div class="unit"><input id="sL" value="${s.fixed[1]}" /><span>mm</span></div>
-      <label>Height (Z)</label><div class="unit"><input id="sH" value="${s.fixed[2]}" /><span>mm</span></div>
-      <label>Top offset</label><div class="unit"><input id="sTop" value="${s.top}" /><span>mm</span></div>`}
+      <label>Side offset</label><div class="unit"><input id="sSide" value="${esc(s.side)}" /><span>mm</span></div>
+      <label>Top offset</label><div class="unit"><input id="sTop" value="${esc(s.top)}" /><span>mm</span></div>
+      <label>Bottom offset</label><div class="unit"><input id="sBot" value="${esc(s.bottom)}" /><span>mm</span></div>` : `
+      <label>Width (X)</label><div class="unit"><input id="sW" value="${esc(s.fixed[0])}" /><span>mm</span></div>
+      <label>Depth (Y)</label><div class="unit"><input id="sL" value="${esc(s.fixed[1])}" /><span>mm</span></div>
+      <label>Height (Z)</label><div class="unit"><input id="sH" value="${esc(s.fixed[2])}" /><span>mm</span></div>
+      <label>Top offset</label><div class="unit"><input id="sTop" value="${esc(s.top)}" /><span>mm</span></div>`}
       <label>Work offset<small>Which G54–G59 this setup uses</small></label><select id="sOffset">${WORK_OFFSETS.map(w => `<option ${w === (activeSetup()?.workOffset || 'G54') ? 'selected' : ''}>${w}</option>`).join('')}</select>
       <label>Work origin</label><div style="display:flex;gap:4px"><select id="sWcs" style="flex:1;min-width:0">${Object.keys(ZERO_SPOTS).map(w => `<option value="${w}" ${w === s.wcs ? 'selected' : ''}>${ZERO_SPOTS[w].label}</option>`).join('')}</select><button id="zeroBtn" title="Zero-point wizard">${icon('pick', 14)}</button></div>
       ${state.part ? `<label>Real stock thickness<small>Measured — updates every operation</small></label><div style="display:flex;gap:4px"><div class="unit" style="flex:1"><input id="sThk" value="${stockThickness().toFixed(2)}" /><span>mm</span></div><button id="sThkGo" title="Apply and regenerate">${icon('check', 14)}</button></div>` : ''}
@@ -795,7 +799,7 @@ function renderSetupProps(P) {
     ${state.part ? `<div class="box"><h4>CLAMPS &amp; KEEP-OUT ZONES</h4>
       ${(state.fixtures || []).map((fx, i) => `<div class="fx-row">
         <select data-fx="${i}" data-k="kind"><option value="clamp" ${fx.kind !== 'keep-out' ? 'selected' : ''}>Clamp</option><option value="keep-out" ${fx.kind === 'keep-out' ? 'selected' : ''}>Keep out</option></select>
-        ${['x', 'y', 'w', 'l', 'h'].map(k => `<label class="fx-f"><span>${{ x: 'X', y: 'Y', w: 'W', l: 'L', h: 'H' }[k]}</span><input data-fx="${i}" data-k="${k}" value="${fx[k]}" ${k === 'h' && fx.kind === 'keep-out' ? 'disabled' : ''} /></label>`).join('')}
+        ${['x', 'y', 'w', 'l', 'h'].map(k => `<label class="fx-f"><span>${{ x: 'X', y: 'Y', w: 'W', l: 'L', h: 'H' }[k]}</span><input data-fx="${i}" data-k="${k}" value="${esc(fx[k])}" ${k === 'h' && fx.kind === 'keep-out' ? 'disabled' : ''} /></label>`).join('')}
         <button class="ghost" data-fxdel="${i}" title="Remove">${icon('trash', 13)}</button></div>`).join('') || '<p class="muted-p">None. Clamps and keep-out zones are avoided by every toolpath and checked in simulation.</p>'}
       <div style="display:flex;gap:6px;margin-top:6px"><button id="fxAdd">${icon('plus', 14)}Clamp</button><button id="fxAddK">${icon('plus', 14)}Keep-out zone</button></div>
       <p class="muted-p" style="margin:6px 0 0">X/Y from the stock’s front-left corner, W/L size, H height above the stock top (mm).</p></div>` : ''}
@@ -1101,6 +1105,14 @@ function bestTool(type) {
         if (fit.length) return fit[0];
         return c[0];
       }
+      if (type === 'thread' && state.summary?.holes?.length) { // the largest cutter that fits the smallest hole drilled for a thread
+        const th = state.summary.holes.filter(x => threadForHole(x.diameter));
+        if (th.length) {
+          const h = Math.min(...th.map(x => x.diameter));
+          const fit = c.filter(t => t.diameter <= h - 0.2 && !(Number(t.pitch) > 0 && Number(t.pitch) !== threadForHole(h).pitch)).sort((a, b) => b.diameter - a.diameter);
+          if (fit.length) return fit[0];
+        }
+      }
       if (['drill', 'bore', 'circular', 'thread'].includes(type) && state.summary?.holes?.length) {
         const h = Math.min(...state.summary.holes.map(x => x.diameter));
         const fit = c.filter(t => t.diameter <= h + 0.01).sort((a, b) => b.diameter - a.diameter);
@@ -1125,10 +1137,10 @@ function addOp(type, init = {}) {
   const tool = noTool ? null : (init.toolId && toolById(init.toolId)) || bestTool(type);
   const count = state.ops.filter(o => o.type === type).length + 1;
   const op = {
-    id: uid(), type, name: init.name || `${OPS[type].name}${count > 1 ? ' ' + count : ''}`, toolId: tool ? tool.id : null,
+    id: uid(), type, name: cleanName(init.name) || `${OPS[type].name}${count > 1 ? ' ' + count : ''}`, toolId: tool ? tool.id : null,
     params: { ...opDefaults(type), ...(init.params || {}) },
     feeds: tool ? { ...feedsFor(type, tool), ...(init.feeds || {}) } : {}, feedsAuto: !init.feeds || !Object.keys(init.feeds).length,
-    reason: init.reason || '', status: 'pending', visible: true, moves: null, warnings: [],
+    reason: cleanName(init.reason, 600), status: 'pending', visible: true, moves: null, warnings: [],
   };
   const idx = init.after ? state.ops.findIndex(o => o.id === init.after) + 1 : state.ops.length;
   state.ops.splice(idx || state.ops.length, 0, op);
@@ -1254,7 +1266,8 @@ async function doGenerate(op, { noFix = false } = {}) {
 
 // Generate every operation with a progress bar. Independent work runs in parallel on all
 // workers; then one pass in order trims air cuts / rest-machines against the remaining stock.
-async function generateAll(panel) {
+// cache (Strategy Lab): Map of worker request -> raw result, so options that share an operation compute it once
+async function generateAll(panel, { cache = null } = {}) {
   if (!state.part) return toast('Import a part first', 'warn');
   if (!state.ops.length) return toast('No operations yet — add some or use AI Plan', 'warn');
   stopSim();
@@ -1272,7 +1285,13 @@ async function generateAll(panel) {
     while (queue.length && !panel.cancelled) {
       const op = queue.shift();
       const wi = pickWorker();
-      try { await ensureModel(wi); raw.set(op, await workOn(wi, 'generate', genRequest(op, toolById(op.toolId)))); }
+      try {
+        const req = genRequest(op, toolById(op.toolId)), key = cache && JSON.stringify(req);
+        // (copies: later steps hand the moves buffer to a worker, which empties it here)
+        const copy = r => ({ ...r, moves: new Float32Array(r.moves), warnings: [...(r.warnings || [])], ...(r.cycle ? { cycle: structuredClone(r.cycle) } : {}) });
+        if (cache?.has(key)) raw.set(op, copy(cache.get(key)));
+        else { await ensureModel(wi); const r = await workOn(wi, 'generate', req); if (cache) cache.set(key, copy(r)); raw.set(op, r); }
+      }
       catch (e) { if (!e.cancelled) errs.set(op, e); }
       done++;
       panel.setFraction(done / ops.length, ((performance.now() - t0) / done) * (ops.length - done) / pool.length);
@@ -1414,7 +1433,7 @@ function startSim(only, trial = false) {
   const sb = stockBox();
   const entries = list.map(o => ({ op: o, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds }));
   const tl = new Timeline(entries, state.machine.limits.rapid);
-  const ss = new StockSim(sb, 2000000, trial);
+  const ss = new StockSim(sb, trial ? 600000 : 2000000, trial); // Strategy Lab compares on a ~2x coarser grid (4x faster)
   // simulating a later operation: start from the stock left by all operations before it
   if (only) {
     const first = state.ops.indexOf(list[0]);
@@ -1480,7 +1499,7 @@ function advanceSim(t) {
     sim.seen.clear(); sim.clamps = []; sim.holder = []; sim.shank = [];
   }
   const end = tl.indexAt(t);
-  let budget = sim.trial ? 3000 : 400000; // off screen: small steps so the task panel stays responsive
+  let budget = sim.trial ? 40000 : 400000; // off screen: steps small enough to keep the task panel responsive
   while (sim.idx <= end && sim.idx < tl.segs.length && budget-- > 0) {
     const s = tl.segs[sim.idx];
     if (s.ei !== sim.ei) { sim.ei = s.ei; ss.cur = s.ei; ss.setTool(tl.entries[s.ei].tool); if (!sim.trial) viewer.setTool(tl.entries[s.ei].tool); }
@@ -1706,7 +1725,7 @@ function horizontalSurfaces(obj) {
 
 function openMachineDialog() {
   const m = state.machine, l = m.limits;
-  const fieldsHtml = (rows) => rows.map(([k, label, unit, val]) => `<label>${label}</label><div class="unit"><input data-k="${k}" value="${val ?? ''}" />${unit ? `<span>${unit}</span>` : ''}</div>`).join('');
+  const fieldsHtml = (rows) => rows.map(([k, label, unit, val]) => `<label>${label}</label><div class="unit"><input data-k="${k}" value="${esc(val)}" />${unit ? `<span>${unit}</span>` : ''}</div>`).join('');
   const ai = m.ai;
   const sm = m.simpleModel;
   const simpleDef = sm ? { x: sm.travel.x, y: sm.travel.y, z: sm.travel.z, c: sm.clearance }
@@ -2111,7 +2130,7 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     restore();
     if (e.cancelled || panel.cancelled) { toast(restored ? 'Stopped — your previous operations were put back' : 'Stopped', 'warn'); return; }
     panel.close();
-    modal({ title: 'AI toolpaths failed', iconName: 'warn', narrow: true, body: `<div class="err-line">${esc(e.message)}</div>`, foot: '<button onclick="document.getElementById(\'mClose\').click()">Close</button>' });
+    modal({ title: 'AI toolpaths failed', iconName: 'warn', narrow: true, body: `<div class="err-line">${esc(e.message)}</div>`, foot: '<button id="mOk">Close</button>' }).querySelector('#mOk').onclick = closeModal;
   }
 }
 
@@ -2222,7 +2241,8 @@ function addToolsFrom(list) {
     const existing = state.tools.find(x => x.type === t.type && Math.abs(x.diameter - t.diameter) < 1e-3 && (x.cornerRadius || 0) === (t.cornerRadius || 0) && (x.angle || 0) === (t.angle || 0));
     if (existing) { map[t.id] = existing.id; continue; }
     const number = Math.max(0, ...state.tools.map(x => x.number || 0)) + 1;
-    const nt = { flutes: 2, fluteLength: t.diameter * 3, shankDiameter: t.diameter, material: 'carbide', ...t, id: 'T' + uid(), number: t.number && !state.tools.some(x => x.number === t.number) ? t.number : number };
+    const clean = cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid()); if (!clean) continue;
+    const nt = { flutes: 2, fluteLength: clean.diameter * 3, shankDiameter: clean.diameter, material: 'carbide', ...clean, id: 'T' + uid(), number: Number.isInteger(clean.number) && clean.number > 0 && !state.tools.some(x => x.number === clean.number) ? clean.number : number };
     state.tools.push(nt); map[t.id] = nt.id;
   }
   return map;
@@ -2246,7 +2266,7 @@ function openSaveTemplate() {
     title: 'Save as template', iconName: 'save', narrow: true,
     body: `<div class="fields"><label>Template name</label><input id="tName" value="${esc((activeProject()?.name || 'My') + ' operations')}" /></div>
       <h5>OPERATIONS TO INCLUDE (${esc(activeSetup()?.name || 'this setup')})</h5>
-      ${state.ops.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${o.id}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${esc(OPS[o.type]?.name || o.type)}${o.toolId ? ', ' + esc(toolLabel(toolById(o.toolId))) : ''})</span></label>`).join('')}
+      ${state.ops.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${esc(o.id)}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${esc(OPS[o.type]?.name || o.type)}${o.toolId ? ', ' + esc(toolLabel(toolById(o.toolId))) : ''})</span></label>`).join('')}
       <p class="muted-p" style="margin-top:8px">Picked points (paths, holes, tabs) and fixed heights are not kept — they belong to this part.</p>`,
     foot: '<button id="tNo">Cancel</button><button class="primary" id="tYes">Save template</button>',
   });
@@ -2373,7 +2393,7 @@ function addChat(role, text, extra = '') {
   state.chat.push({ role, text });
   const d = document.createElement('div'); d.className = `msg ${role}`;
   d.textContent = text;
-  if (extra) d.insertAdjacentHTML('beforeend', `<div class="acts-applied">${extra}</div>`);
+  if (extra) { const a = document.createElement('div'); a.className = 'acts-applied'; a.textContent = extra; d.appendChild(a); }
   $('#chatLog').appendChild(d); $('#chatLog').scrollTop = 1e9;
 }
 $('#chatForm').onsubmit = e => { e.preventDefault(); const t = $('#chatText').value.trim(); if (t) { $('#chatText').value = ''; sendChat(t); } };
@@ -2413,13 +2433,14 @@ function applyActions(actions, { generate = true, allowChamfer = false } = {}) {
       if (a.action === 'addTool') { Object.assign(idMap, addToolsFrom([a.tool])); done.push(`added tool ${a.tool?.name || ''}`); }
       else if (a.action === 'update') {
         const op = opById(a.id); if (!op) continue;
-        if (a.name) op.name = a.name;
+        if (a.name) op.name = cleanName(a.name) || op.name;
         if (a.toolId && toolById(tid(a.toolId))) op.toolId = tid(a.toolId);
         if (a.params) op.params = { ...op.params, ...cleanParams(op.type, a.params) };
-        if (a.feeds) op.feeds = { ...op.feeds, ...a.feeds };
+        if (a.feeds) op.feeds = { ...op.feeds, ...cleanFeeds(a.feeds) };
         touched.add(op); done.push(`updated ${op.name}`);
       } else if (a.action === 'add' && a.op && OPS[a.op.type]) {
         if (a.op.type === 'chamfer2d' && !state.settings.deburr && !allowChamfer) continue;
+        if (a.op.type === 'manual' && a.op.params?.manualKind === 'custom code') continue; // the AI never writes raw G-code into a program
         const op = addOp(a.op.type, { ...a.op, toolId: tid(a.op.toolId), params: cleanParams(a.op.type, a.op.params), after: a.after, noSelect: true, noGenerate: true });
         if (op) { touched.add(op); done.push(`added ${op.name}`); }
       } else if (a.action === 'delete') { const op = opById(a.id); if (op) { deleteOp(op.id); touched.delete(op); done.push(`deleted ${op.name}`); } }
@@ -2427,7 +2448,11 @@ function applyActions(actions, { generate = true, allowChamfer = false } = {}) {
         const order = [...new Set(a.ids.map(opById).filter(Boolean))]; // an id listed twice must not duplicate the op
         state.ops = [...order, ...state.ops.filter(o => !order.includes(o))]; done.push('reordered');
       } else if (a.action === 'machine' && a.limits) {
-        for (const [k, v] of Object.entries(a.limits)) if (k in state.machine.limits) state.machine.limits[k] = k === 'controller' ? v : Number(v);
+        for (const [k, v] of Object.entries(a.limits)) {
+          if (!Object.hasOwn(state.machine.limits, k)) continue;
+          if (k === 'controller') { if (Object.hasOwn(POSTS, v)) state.machine.limits.controller = v; }
+          else if (Number.isFinite(Number(v)) && Number(v) >= 0) state.machine.limits[k] = Number(v);
+        }
         done.push('updated machine limits');
       }
     } catch (e) { console.warn('action failed', a, e); }
@@ -2457,7 +2482,7 @@ function openPostDialog() {
       </div>
       <label class="chk" style="padding:6px 0 0"><input type="checkbox" id="pArcs" ${p.arcs !== false ? 'checked' : ''} /> Use arcs (G2/G3) — smoother motion, smaller files</label>
       <p class="muted-p" style="margin-top:6px">Touch-plate position and thickness are in Settings → G-code &amp; tool changes.</p>
-      <div id="pOpsBox"><h5>OPERATIONS</h5>${ready.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${o.id}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${toolless(o) ? 'program step' : esc(toolLabel(toolById(o.toolId)))}${o.status !== 'ok' ? ', will be generated' : ''})</span></label>`).join('')}</div>
+      <div id="pOpsBox"><h5>OPERATIONS</h5>${ready.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${esc(o.id)}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${toolless(o) ? 'program step' : esc(toolLabel(toolById(o.toolId)))}${o.status !== 'ok' ? ', will be generated' : ''})</span></label>`).join('')}</div>
       <h5>CHECK BEFORE SAVING</h5><div id="pCheck" class="box"><span class="muted-p">Runs when you preview or save.</span></div>
       </div><div><h5>PREVIEW</h5><pre class="code" id="pPrev">Click "Preview" to post…</pre></div></div>`,
     foot: `<button id="pCancel">Close</button><button id="pList">${icon('tools', 15)}Tool-change checklist</button><button id="pPreview">${icon('post', 15)}Preview</button><button class="primary" id="pSave">${icon('download', 15)}Post &amp; save</button><button id="pSend" ${st.ncsender?.enabled ? '' : 'disabled'} title="${st.ncsender?.enabled ? 'Load this program into ncSender (it will not start)' : 'Turn on ncSender in Settings first'}">${icon('machine', 15)}Send to ncSender</button>`,
@@ -2593,11 +2618,15 @@ function showToolChecklist(entries) {
     ${groups.map((g, i) => `<div class="tc-step"><div class="tc-n">${i + 1}</div><div><b>T${g.tool.number} · ${esc(toolLabel(g.tool))} ${esc(g.tool.name || '')}</b><p>${esc(step(g, i))}</p><small>${g.list.map(e => esc(e.op.name)).join(' · ')} — about ${fmtTime(secs(g))}</small></div><input type="checkbox" title="done" /></div>`).join('')}`;
   const dlg = modal({ title: 'Tool-change checklist', iconName: 'tools', narrow: true, body: `<div id="tcList">${html}</div>`, foot: `<button id="tcPrint">${icon('post', 14)}Print</button><button class="primary" id="tcOk">Done</button>` });
   dlg.querySelector('#tcOk').onclick = closeModal;
+  // print from a hidden frame: pop-up windows are blocked in the desktop app
   dlg.querySelector('#tcPrint').onclick = () => {
-    const w = window.open('', '_blank', 'width=700,height=900');
-    if (!w) return toast('Allow pop-ups to print', 'warn');
-    w.document.write(`<html><head><title>Tool changes</title><style>body{font:14px system-ui;padding:24px}.tc-step{display:flex;gap:12px;border-bottom:1px solid #ccc;padding:10px 0}.tc-n{font-size:22px;font-weight:700;width:30px}small{color:#555}</style></head><body>${html}</body></html>`);
-    w.document.close(); w.print();
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
+    document.body.appendChild(f);
+    const d = f.contentDocument;
+    d.open(); d.write(`<html><head><title>Tool changes</title><style>body{font:14px system-ui;padding:24px}.tc-step{display:flex;gap:12px;border-bottom:1px solid #ccc;padding:10px 0}.tc-n{font-size:22px;font-weight:700;width:30px}small{color:#555}</style></head><body>${html}</body></html>`); d.close();
+    f.contentWindow.focus(); f.contentWindow.print();
+    setTimeout(() => f.remove(), 60000);
   };
 }
 
@@ -2947,16 +2976,16 @@ function openSettings(section) {
         <label>AI fixes failed operations automatically</label><input type="checkbox" data-s="autoFix" ${s.autoFix !== false ? 'checked' : ''} />
         <label>Deburr / chamfer edges<small>Let the AI add chamfer passes (off: only when you ask)</small></label><input type="checkbox" data-s="deburr" ${s.deburr ? 'checked' : ''} />
         <label>Skip cuts in the air<small>Removes passes that never touch material (uses the stock left by earlier operations)</small></label><input type="checkbox" data-s="trimAir" ${s.trimAir !== false ? 'checked' : ''} />
-        <label>Clamp clearance<small>Extra distance kept from clamps and keep-out zones</small></label><div class="unit"><input data-s="fixtureClearance" value="${s.fixtureClearance}" /><span>mm</span></div>
+        <label>Clamp clearance<small>Extra distance kept from clamps and keep-out zones</small></label><div class="unit"><input data-s="fixtureClearance" value="${esc(s.fixtureClearance)}" /><span>mm</span></div>
       </div><p class="muted-p">🔒 Everything — projects, parts, tools — is stored on this computer and works offline. Only the AI features use the internet, through your own Claude / ChatGPT / Gemini login.</p></section>
 
       <section id="sec-Machine & run time"><h5>MACHINE &amp; RUN TIME</h5><div class="fields">
         <label>Machine</label><button id="setMachine">${icon('machine', 14)}${esc(m.name)}…</button>
         <label>Machine stiffness<small>Scales automatic depths of cut and feeds</small></label><select data-m="rigidity">${Object.entries(RIGIDITY).map(([k, v]) => opt(k, m.rigidity, v.name)).join('')}</select>
-        <label>Acceleration X<small>GRBL $120</small></label><div class="unit"><input data-acc="x" value="${m.accel.x}" /><span>mm/s²</span></div>
-        <label>Acceleration Y<small>GRBL $121</small></label><div class="unit"><input data-acc="y" value="${m.accel.y}" /><span>mm/s²</span></div>
-        <label>Acceleration Z<small>GRBL $122</small></label><div class="unit"><input data-acc="z" value="${m.accel.z}" /><span>mm/s²</span></div>
-        <label>Junction deviation<small>GRBL $11</small></label><div class="unit"><input data-m="junction" value="${m.junction}" /><span>mm</span></div>
+        <label>Acceleration X<small>GRBL $120</small></label><div class="unit"><input data-acc="x" value="${esc(m.accel.x)}" /><span>mm/s²</span></div>
+        <label>Acceleration Y<small>GRBL $121</small></label><div class="unit"><input data-acc="y" value="${esc(m.accel.y)}" /><span>mm/s²</span></div>
+        <label>Acceleration Z<small>GRBL $122</small></label><div class="unit"><input data-acc="z" value="${esc(m.accel.z)}" /><span>mm/s²</span></div>
+        <label>Junction deviation<small>GRBL $11</small></label><div class="unit"><input data-m="junction" value="${esc(m.junction)}" /><span>mm</span></div>
       </div>
       <div class="box"><h4>CALIBRATE RUN TIMES FROM A REAL JOB</h4>
         <p class="muted-p">This project is estimated at <b>${fmtTime(est.seconds)}</b>${m.timeFactor && m.timeFactor !== 1 ? ` (calibration ×${m.timeFactor.toFixed(2)})` : ''}. If you ran it, type how long it really took:</p>
@@ -2982,14 +3011,14 @@ function openSettings(section) {
       <section id="sec-G-code & tool changes"><h5>G-CODE</h5><div class="fields">
         <label>Post processor</label><select data-p="post">${Object.entries(POSTS).map(([k, v]) => opt(k, p.post, v.name)).join('')}</select>
         <label>Units</label><select data-p="units">${opt('mm', p.units)}${opt('inch', p.units)}</select>
-        <label>Spindle spin-up wait</label><div class="unit"><input data-p="spindleDelay" value="${p.spindleDelay ?? 3}" /><span>s</span></div>
+        <label>Spindle spin-up wait</label><div class="unit"><input data-p="spindleDelay" value="${esc(p.spindleDelay ?? 3)}" /><span>s</span></div>
       </div>
       <h5>TOOL CHANGES</h5><div class="fields">
         <label>How tool changes work</label><select data-s="toolChange">${opt('pause', s.toolChange, 'Pause and wait (re-zero Z yourself)')}${opt('probe', s.toolChange, 'Pause, then probe Z with a touch plate')}${opt('split', s.toolChange, 'One file per tool')}${opt('m6', s.toolChange, 'Send M6 (automatic / controller-managed)')}</select>
-        <label>Probe position X / Y<small>In work coordinates, where the touch plate sits</small></label><div style="display:flex;gap:4px"><input data-probe="x" value="${s.probe.x}" style="width:50%" /><input data-probe="y" value="${s.probe.y}" style="width:50%" /></div>
-        <label>Touch plate thickness</label><div class="unit"><input data-probe="plate" value="${s.probe.plate}" /><span>mm</span></div>
-        <label>Probe speed</label><div class="unit"><input data-probe="feed" value="${s.probe.feed}" /><span>mm/min</span></div>
-        <label>Max probe travel</label><div class="unit"><input data-probe="depth" value="${s.probe.depth}" /><span>mm</span></div>
+        <label>Probe position X / Y<small>In work coordinates, where the touch plate sits</small></label><div style="display:flex;gap:4px"><input data-probe="x" value="${esc(s.probe.x)}" style="width:50%" /><input data-probe="y" value="${s.probe.y}" style="width:50%" /></div>
+        <label>Touch plate thickness</label><div class="unit"><input data-probe="plate" value="${esc(s.probe.plate)}" /><span>mm</span></div>
+        <label>Probe speed</label><div class="unit"><input data-probe="feed" value="${esc(s.probe.feed)}" /><span>mm/min</span></div>
+        <label>Max probe travel</label><div class="unit"><input data-probe="depth" value="${esc(s.probe.depth)}" /><span>mm</span></div>
       </div><p class="muted-p">${esc(toolChangeInfo())}</p></section>
 
       <section id="sec-Tools & data"><h5>TOOLS</h5>
@@ -3063,8 +3092,10 @@ function openSettings(section) {
   dlg.querySelector('#tExport').onclick = () => downloadBlob(new Blob([JSON.stringify({ format: 'datum-cam-tools', tools: state.tools }, null, 2)], { type: 'application/json' }), 'datum-cam-tools.json');
   dlg.querySelector('#tImport').onclick = () => pickFile('.json', async f => {
     const o = JSON.parse(await f.text());
-    const list = o.tools || o;
-    if (!Array.isArray(list)) throw new Error('Not a tool library file');
+    const raw = o.tools || o;
+    if (!Array.isArray(raw)) throw new Error('Not a tool library file');
+    const list = raw.map(t => cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid())).filter(Boolean);
+    if (!list.length) throw new Error('No usable tools in this file');
     backupTools();
     state.tools = list; persist(); toast(`Imported ${list.length} tools`, 'ok'); openSettings('Tools & data');
   });
@@ -3107,9 +3138,9 @@ async function importProjectsBundle(f) {
   let last = null;
   for (const p of o.projects) {
     const id = uid();
-    if (p.partData && p.project.part) await store.put(partKey(id), { name: p.project.part.name, blob: await (await fetch(p.partData)).blob() });
+    if (typeof p.partData === 'string' && p.partData.startsWith('data:') && p.project?.part) await store.put(partKey(id), { name: p.project.part.name, blob: await (await fetch(p.partData)).blob() });
     localStorage.setItem('datum.project.' + id, JSON.stringify(p.project));
-    projects.list.push({ id, name: p.name }); last = id;
+    projects.list.push({ id, name: cleanName(p.name, 60) || 'Imported project' }); last = id;
   }
   if (last) await switchProject(last);
   toast(`Imported ${o.projects.length} projects`, 'ok');
@@ -3563,7 +3594,7 @@ async function openInlayWizard() {
     title: 'Inlay wizard', iconName: 'engrave', narrow: true,
     body: `<p class="muted-p">Makes a matched pair from one drawing: the <b>pocket</b> carved into the base board, and the <b>plug</b> carved (mirrored) from a second board. Glue the plug in upside-down and plane it flush.</p>
       <div class="fields">
-        <label>V-bit</label><select id="iBit">${state.tools.filter(t => ['vbit', 'chamfer'].includes(t.type)).map(t => `<option value="${t.id}">${esc(toolLabel(t))} ${esc(t.name || '')}</option>`).join('') || '<option value="">(a 60° V-bit will be added)</option>'}</select>
+        <label>V-bit</label><select id="iBit">${state.tools.filter(t => ['vbit', 'chamfer'].includes(t.type)).map(t => `<option value="${esc(t.id)}">${esc(toolLabel(t))} ${esc(t.name || '')}</option>`).join('') || '<option value="">(a 60° V-bit will be added)</option>'}</select>
         <label>Pocket depth<small>Base board</small></label><div class="unit"><input id="iPd" value="5" /><span>mm</span></div>
         <label>Plug start depth</label><div class="unit"><input id="iSd" value="2.5" /><span>mm</span></div>
         <label>Plug flat depth</label><div class="unit"><input id="iFd" value="3" /><span>mm</span></div>
@@ -3604,7 +3635,7 @@ async function openInlayWizard() {
       });
       modal({ title: 'Inlay ready', iconName: 'check', narrow: true,
         body: `<ol class="steps"><li><b>${esc(name)} – inlay pocket</b>: carve the base board (V-carve to ${v.pd} mm).</li><li><b>${esc(name)} – inlay plug</b>: carve the plug board (mirrored, start ${v.sd} mm, flat ${v.fd} mm).</li><li>Glue the plug face-down into the pocket, clamp, let it dry, then cut or plane off the plug board until it’s flush.</li></ol><p class="muted-p">Glue gap: ${(v.pd - v.fd).toFixed(2)} mm. Use the same V-bit for both.</p>`,
-        foot: '<button class="primary" onclick="document.getElementById(\'mClose\').click()">OK</button>' });
+        foot: '<button class="primary" id="mOk">OK</button>' }).querySelector('#mOk').onclick = closeModal;
     });
   };
 }
@@ -3855,7 +3886,7 @@ function reviewJob() {
       <h5>TIME BY OPERATION</h5>
       ${ops.slice().sort((a, b) => secs(b) - secs(a)).map(o => row(o.name, secs(o) ? `${fmtTime(secs(o))} · ${Math.round(100 * secs(o) / Math.max(1, total))}%` : o.status)).join('') || '<p class="muted-p">No operations yet.</p>'}
       <h5>FEATURES · ${holes.length} HOLES · ${pockets.length} POCKETS</h5>
-      ${holes.map(h => row(`${h.through ? 'Through' : 'Blind'} hole Ø${h.diameter} mm`, `X ${h.x}  Y ${h.y}  depth ${h.depth}`)).join('')}
+      ${holes.map(h => row(`${h.through ? 'Through' : 'Blind'} hole Ø${+(+h.diameter).toFixed(3)} mm${h.tapDrillFor ? ` · tap drill for ${h.tapDrillFor}` : ''}`, `X ${+(+h.x).toFixed(3)}  Y ${+(+h.y).toFixed(3)}  depth ${h.depth}`)).join('')}
       ${pockets.map(p => row(`Pocket ${p.area} mm²`, `floor Z ${p.floor}  depth ${p.depth}`)).join('')}
       ${thin?.length ? row('Thin walls found', thin.length) : ''}
       ${!holes.length && !pockets.length ? '<p class="muted-p">No holes or enclosed pockets found.</p>' : ''}
@@ -3985,6 +4016,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
   stopSim(); persist(); planInProgress = true;
   const capture = () => ({ ops: state.ops, tools: state.tools, selected: state.selected, lastPlan: state.lastPlan, orderReasons: state.orderReasons });
   const original = capture(), prior = reports.get(state.activeSetup), rows = [];
+  const cache = new Map(), seen = new Map(), same = []; // shared toolpaths; job signature -> option name; skipped duplicates
   const check = () => { if (panel.cancelled) throw Object.assign(new Error('Comparison stopped'), { cancelled: true }); };
   const swap = data => { for (const o of state.ops) viewer.removeToolpath(o.id); Object.assign(state, data); };
   let chosen = null;
@@ -4007,7 +4039,12 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
           summary = await applyTrialRepair(last.report, panel);
           check();
         }
-        await generateAll(panel); check();
+        const sig = JSON.stringify([state.ops.map(serializeOp), state.tools]);
+        if (seen.has(sig)) { panel.status(`${name}: same toolpaths as ${seen.get(sig)}`); same.push(`${name} (same as ${seen.get(sig)})`); continue; }
+        seen.set(sig, name);
+        const tg = performance.now();
+        await generateAll(panel, { cache }); check();
+        const tsim = performance.now();
         requireComplete(visibleOps(), usableForPost);
         panel.phase(`Simulating · ${name}`, { from: 0, to: 1, expectedMs: 5000 });
         startSim(null, true);
@@ -4021,6 +4058,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
           await new Promise(r => setTimeout(r, 0));
         }
         check(); finishSimReport();
+        console.info(`[Strategy Lab] ${name}: toolpaths ${((tsim - tg) / 1000).toFixed(1)} s, simulation ${((performance.now() - tsim) / 1000).toFixed(1)} s (${sim.tl.segs.length} moves)`);
         const { result, block } = jobStatus();
         if (!result) throw new Error('The job changed during the simulation');
         const stats = metrics(state.ops, result);
@@ -4029,13 +4067,13 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
         if (repair && !stats.conflicts) break;
       } catch (e) {
         check();
-        rows.push({ name, error: e.message }); panel.status(`${name} · ${e.message}`, 'bad');
+        rows.push({ name, error: e.message }); panel.status(`${name} · ${e.message}`, 'bad'); console.info(`[Strategy Lab] ${name}: ${e.message}`);
         if (repair) break;
       } finally { if (sim?.trial) sim = null; }
     }
     check();
     if (!rows.length) throw new Error('No options to compare.');
-    chosen = await chooseTrial(rows, esc, fmtTime); check();
+    chosen = await chooseTrial(rows, esc, fmtTime, same); check();
   } finally {
     clearTimeout(persistT);
     swap(chosen?.data || original);
@@ -4089,7 +4127,7 @@ async function applyTrialRepair(report, panel) {
     if (a.toolId && !OPS[op.type].tools.includes(toolById(a.toolId)?.type)) throw new Error('The AI picked a tool that doesn’t suit this operation');
     if (a.toolId) op.toolId = a.toolId;
     if (a.params) Object.assign(op.params, cleanParams(op.type, a.params));
-    if (a.feeds) { Object.assign(op.feeds, a.feeds); op.feedsAuto = false; }
+    if (a.feeds) { Object.assign(op.feeds, cleanFeeds(a.feeds)); op.feedsAuto = false; }
   }
   return r.json.reply || `Changed ${op.name}`;
 }
@@ -4128,15 +4166,20 @@ buildRibbon(); setupRibbonScroll();
 applyTheme();
 renderTree(); renderProps(); refreshScene();
 await restore();
-// older saved tool libraries have no taps: add the default ones (new ids/numbers if the old ones are taken)
-if (!state.tools.some(t => t.type === 'tap')) {
-  for (const d of DEFAULT_TOOLS.filter(t => t.type === 'tap')) {
+// older saved tool libraries: add tools added to the defaults since (new ids/numbers if the old ones are taken)
+function addDefaultTools(filter) {
+  for (const d of DEFAULT_TOOLS.filter(filter)) {
     const t = structuredClone(d);
     if (state.tools.some(x => x.id === t.id)) t.id = 'T' + uid();
     if (state.tools.some(x => x.number === t.number)) t.number = Math.max(0, ...state.tools.map(x => x.number || 0)) + 1;
     state.tools.push(t);
   }
   persistSoon();
+}
+if (!state.tools.some(t => t.type === 'tap')) addDefaultTools(t => t.type === 'tap');
+if (!state.settings.threadMillsAdded) { // once (v2.6): small single-tooth thread mills
+  state.settings.threadMillsAdded = true;
+  addDefaultTools(t => t.type === 'thread' && !t.pitch && !state.tools.some(x => x.type === 'thread' && Math.abs(x.diameter - t.diameter) < 0.01));
 }
 applyTheme();
 setProvider(state.provider);

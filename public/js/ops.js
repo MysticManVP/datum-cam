@@ -25,6 +25,14 @@ const ramp = [
 ];
 const rest = { key: 'restOnly', label: 'Only cut leftover material', tab: P, type: 'bool', def: false, help: 'Rest machining: skips areas earlier operations already cleared' };
 const points = { key: 'path', label: 'Path points (pick in viewport)', tab: G, type: 'points', def: [] };
+// threads: by default only the holes drilled to a tap-drill size (clearance holes and counterbores are left alone)
+const threadHoleSel = [
+  { key: 'shortRoute', label: 'Shorten hole travel', tab: G, type: 'bool', def: false, help: 'Finds a shorter path between holes. The first and last hole stay the same.' },
+  { key: 'holeSelect', label: 'Holes', tab: G, type: 'select', options: ['tap-drill size', 'all detected', 'diameter range', 'picked points'], def: 'tap-drill size', help: 'Tap-drill size: only holes drilled for a thread of this size' },
+  { key: 'minDia', label: 'Min hole diameter', unit: 'mm', tab: G, def: 0 },
+  { key: 'maxDia', label: 'Max hole diameter', unit: 'mm', tab: G, def: 1000 },
+  { key: 'path', label: 'Picked hole centres', tab: G, type: 'points', def: [] },
+];
 const holeSel = [
   { key: 'shortRoute', label: 'Shorten hole travel', tab: G, type: 'bool', def: false, help: 'Finds a shorter path between holes. The first and last hole stay the same.' },
   { key: 'holeSelect', label: 'Holes', tab: G, type: 'select', options: ['all detected', 'diameter range', 'picked points'], def: 'all detected' },
@@ -77,9 +85,14 @@ export const OPS = {
   trace: { name: 'Trace', group: '2D', icon: 'trace', desc: 'Follow picked curve with tool centre', tools: ['flat', 'ball', 'vbit', 'chamfer'],
     params: [...heights, points, { key: 'depth', label: 'Depth below top', unit: 'mm', tab: G, def: 0.5 }, stepdown('auto'), ...ramp] },
   thread: { name: 'Thread', group: '2D', icon: 'thread', desc: 'Helical thread milling', tools: ['thread', 'flat'],
-    params: [...heights, ...holeSel, { key: 'threadDia', label: 'Thread major diameter', unit: 'mm', tab: G, def: 0, help: '0 = use hole diameter' },
-      { key: 'pitch', label: 'Pitch', unit: 'mm', tab: G, def: 1.0 }, { key: 'internal', label: 'Internal thread', tab: G, type: 'bool', def: true },
-      { key: 'rightHand', label: 'Right-hand', tab: G, type: 'bool', def: true }, { key: 'threadDepth', label: 'Thread length', unit: 'mm', tab: G, def: 0, help: '0 = full hole depth' }] },
+    params: [...heights, ...threadHoleSel,
+      { key: 'threadStd', label: 'Thread standard', tab: G, type: 'select', options: ['ISO metric coarse', 'ISO metric fine', 'UNC'], def: 'ISO metric coarse', help: 'Used to work out the thread from each hole’s size' },
+      { key: 'threadDia', label: 'Thread major diameter', unit: 'mm', tab: G, def: 0, help: '0 = the standard thread for each hole (e.g. a 4.2 mm hole gets M5)' },
+      { key: 'pitch', label: 'Pitch', unit: 'mm', tab: G, def: 'auto', help: 'auto = the standard pitch for the thread' },
+      { key: 'internal', label: 'Internal thread', tab: G, type: 'bool', def: true },
+      { key: 'rightHand', label: 'Right-hand', tab: G, type: 'bool', def: true }, { key: 'threadDepth', label: 'Thread length', unit: 'mm', tab: G, def: 0, help: '0 = full hole depth' },
+      { key: 'radialPasses', label: 'Radial passes', tab: P, def: 2, help: 'Cuts the thread depth in this many steps; the last one is at full depth' },
+      { key: 'springPass', label: 'Spring pass', tab: P, type: 'bool', def: true, help: 'Repeats the final pass to clean up after the cutter bends' }] },
   bore: { name: 'Bore', group: '2D', icon: 'bore', desc: 'Helical boring of holes', tools: ['flat', 'bull'],
     params: [...heights, ...holeSel, { key: 'pitch', label: 'Helix pitch', unit: 'mm', tab: P, def: 'auto' }, ...leaves.slice(0, 1), { key: 'finishPass', label: 'Finishing circle', tab: P, type: 'bool', def: true }, spring(1)] },
   circular: { name: 'Circular', group: '2D', icon: 'circular', desc: 'Circular pocket clearing of round holes', tools: ['flat', 'bull'],
@@ -100,7 +113,7 @@ export const OPS = {
       { key: 'tipThrough', label: 'Drill tip through bottom', tab: G, type: 'bool', def: true }, { key: 'breakthrough', label: 'Break-through depth', unit: 'mm', tab: G, def: 0.5 },
       { key: 'spotOnly', label: 'Spot only (depth)', unit: 'mm', tab: G, def: 0, help: '>0 = only spot this deep' }] },
   tap: { name: 'Tap', group: 'Drilling', icon: 'drill', desc: 'Tap threads in pre-drilled holes (floating or rigid tapping)', tools: ['tap'],
-    params: [...heights, ...holeSel, { key: 'threadDepth', label: 'Thread depth', unit: 'mm', tab: G, def: 0, help: '0 = full hole depth (from the top height down to the bottom height)' },
+    params: [...heights, ...threadHoleSel, { key: 'threadDepth', label: 'Thread depth', unit: 'mm', tab: G, def: 0, help: '0 = full hole depth (from the top height down to the bottom height)' },
       { key: 'tapMode', label: 'Tapping mode', tab: G, type: 'select', options: ['Floating holder', 'Rigid'], def: 'Floating holder', help: 'Floating = tension/compression tap holder. Rigid = machine with synchronized spindle (not grbl)' },
       { key: 'dwell', label: 'Dwell at bottom', unit: 's', tab: G, def: 0.3, help: 'Pause before the tap reverses out' }] },
   // ---------------- Program ----------------
@@ -162,7 +175,7 @@ export const HELP = {
   contour2d: 'Cuts around the outside (or inside) of your part — used to cut parts free. Add tabs or an onion skin so the part doesn’t break loose at the end. Walls: “Every level” also cleans each step of a stepped part (a boss on a plate) down to its own floor, not just the outer outline.',
   slot: 'Cuts a slot the width of your bit along a line you click.',
   trace: 'Runs the tip of the bit exactly along the line you click — handy for grooves and decorative lines.',
-  thread: 'Cuts screw threads inside holes with a thread mill, spiralling up one thread pitch per turn.',
+  thread: 'Cuts screw threads inside holes with a thread mill, spiralling up one thread pitch per turn. It works out the thread from the hole size (a 4.2 mm hole gets M5×0.8), cuts it in a few passes, and only threads holes drilled to a tap-drill size. Unlike tapping, any spindle speed works, and a broken cutter never gets stuck in the part.',
   bore: 'Makes accurate round holes larger than the bit by spiralling down (helix), then a clean-up circle at the bottom.',
   circular: 'Clears round pockets with rings that grow outward from the centre.',
   engrave: 'Engraves along lines or the top edges with a V-bit at a set depth.',

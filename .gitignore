@@ -21,3 +21,6 @@ Thumbs.db
 samples/
 dist/
 vendor/
+
+# screenshots from test/walkthrough.mjs
+walkthrough-shots/

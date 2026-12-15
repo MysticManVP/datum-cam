@@ -20,6 +20,10 @@ export const DEFAULT_TOOLS = [
   { id: 'T12', number: 12, type: 'tap', diameter: 5, pitch: 0.8, flutes: 3, fluteLength: 12.5, shankDiameter: 5, material: 'HSS', name: 'M5×0.8 tap' },
   { id: 'T13', number: 13, type: 'tap', diameter: 6, pitch: 1, flutes: 3, fluteLength: 15, shankDiameter: 6, material: 'HSS', name: 'M6×1.0 tap' },
   { id: 'T14', number: 14, type: 'tap', diameter: 8, pitch: 1.25, flutes: 3, fluteLength: 20, shankDiameter: 6.3, material: 'HSS', name: 'M8×1.25 tap' },
+  // single-tooth thread mills (one profile, any pitch): sized to fit inside the tap-drill hole
+  { id: 'T15', number: 15, type: 'thread', diameter: 2.4, flutes: 3, fluteLength: 8, shankDiameter: 3, material: 'carbide', name: 'Ø2.4 thread mill (M4)' },
+  { id: 'T16', number: 16, type: 'thread', diameter: 3.2, flutes: 3, fluteLength: 12, shankDiameter: 4, material: 'carbide', name: 'Ø3.2 thread mill (M5–M6)' },
+  { id: 'T17', number: 17, type: 'thread', diameter: 6, flutes: 4, fluteLength: 20, shankDiameter: 6, material: 'carbide', name: 'Ø6 thread mill (M8–M12)' },
 ];
 
 // Holder / stickout geometry of a tool (all mm). stickout = holder face to tool tip; the shank runs from

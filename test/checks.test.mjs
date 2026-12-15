@@ -67,3 +67,13 @@ for (const post of Object.keys(POSTS)) {
   }
 }
 console.log(`checks tests passed (${programs} real programs read without false alarms)`);
+
+// --- names can't add G-code lines (a line break in an operation, tool, setup or program name)
+const evil = 'Rough\nG0 X500 Z-50\n(';
+const named = [{ ...entries[0], op: { ...entries[0].op, name: evil }, tool: { ...entries[0].tool, name: evil } }, { ...entries[1], op: { ...entries[1].op, params: { manualKind: 'pause', manualText: evil } } }];
+for (const post of Object.keys(POSTS)) {
+  const code = postSetups([{ name: evil, workOffset: 'G54', entries: named }, { name: evil, workOffset: 'G55', entries: named }], { post, units: 'mm', toolChange: 'pause', programName: evil, wcs: [0, 0, 0], safeZ: 15 });
+  assert.ok(!code.split('\n').some(l => /^\s*(N\d+\s*)?G0 X500/.test(l)), `${post}: a name became a G-code line`);
+  assert.deepEqual(inspectMotion(code), [], `${post}: names leave the program valid`);
+}
+console.log('names stay inside comments for every post');

@@ -434,22 +434,24 @@ export function densify(pts, step, closed = false) {
 
 // Split a polyline into the runs that lie where keep(x,y) is true.
 export function clipPolyline(pts, keep, closed = false) {
-  const runs = [];
-  let cur = [];
-  for (const p of pts) {
-    if (keep(p[0], p[1])) cur.push(p);
-    else if (cur.length) { if (cur.length > 1) runs.push(cur); cur = []; }
-  }
-  if (cur.length > 1) runs.push(cur);
-  if (closed) {
-    if (runs.length === 1 && runs[0].length === pts.length) return [{ pts: runs[0], closed: true }];
-    // join wrap-around run
-    if (runs.length > 1 && keep(pts[0][0], pts[0][1]) && keep(pts[pts.length - 1][0], pts[pts.length - 1][1])) {
-      const last = runs.pop();
-      runs[0] = [...last, ...runs[0]];
+  const runs = []; // { pts, first, last }: index range in pts
+  let cur = [], first = 0;
+  pts.forEach((p, i) => {
+    if (keep(p[0], p[1])) { if (!cur.length) first = i; cur.push(p); }
+    else if (cur.length) { runs.push({ pts: cur, first, last: i - 1 }); cur = []; }
+  });
+  if (cur.length) runs.push({ pts: cur, first, last: pts.length - 1 });
+  if (closed && runs.length) {
+    if (runs.length === 1 && runs[0].pts.length === pts.length) return [{ pts: runs[0].pts, closed: true }];
+    // a run that ends at the loop's end continues into the run that starts at its beginning. Join only
+    // those two: joining any other pair would cut straight across whatever lies between them.
+    const head = runs[0], tail = runs[runs.length - 1];
+    if (runs.length > 1 && head.first === 0 && tail.last === pts.length - 1) {
+      runs.pop();
+      runs[0] = { pts: [...tail.pts, ...head.pts], first: tail.first, last: head.last };
     }
   }
-  return runs.map(r => ({ pts: r, closed: false }));
+  return runs.filter(r => r.pts.length > 1).map(r => ({ pts: r.pts, closed: false })); // single points cut nothing
 }
 
 // Signed area (shoelace) of a closed 2D loop.

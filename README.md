@@ -100,7 +100,7 @@ npm run app     # run the desktop window without packaging
 npm run dist    # build the Windows x64 installer and portable .exe into dist/
 ```
 
-The server listens on `127.0.0.1` only and rejects requests from other websites, so no one else can use your AI login through it.
+The server listens on `127.0.0.1` only and rejects requests from other websites and from other host names (DNS rebinding), so no one else can use your AI login through it. The page runs under a strict Content Security Policy, project and tool files are cleaned before use, and Claude may only read the screenshots it is sent.
 
 ## Workflow
 
@@ -108,7 +108,7 @@ The server listens on `127.0.0.1` only and rejects requests from other websites,
    - *From a picture:* drop or paste a picture of your machine (a rough CAD screenshot is fine) and enter the X/Y/Z travel and the gantry clearance. The AI builds a simple machine model that moves with the tool in the simulation and warns you if the part won't fit under the gantry.
    - *From a 3D model:* drop in STL, STEP, OBJ, GLB, 3MF or IGES. The AI reads the work envelope and table height from four rendered views and the measured flat surfaces.
 2. **Cutting limits.** Set maximum feeds (XY and Z), rapid rate, spindle RPM range, depth and width of cut, full-width slotting depth and maximum tool diameter. **Every toolpath is clamped to these limits**, and each clamp is shown as a warning on the operation.
-3. **Part.** Import a part (STL, STEP, OBJ, …) or click *Try the demo part*, then set the stock, material and work origin (G54). Feature recognition finds holes, flat levels, enclosed pockets and steep or freeform areas.
+3. **Part.** Import a part (STL, STEP, OBJ, …) or click *Try the demo part*, then set the stock, material and work origin (G54). Feature recognition finds holes (measured exactly from the model, with tap-drill holes marked by their thread, e.g. 4.2 mm → M5×0.8), flat levels, enclosed pockets and steep or freeform areas.
 4. **AI toolpaths.** The AI receives the renders, feature analysis, tool library and machine limits, and returns an ordered operation list with tools, parameters, feeds and reasoning. You see live progress and can cancel at any time. Operations that fail are sent back to the AI to fix automatically.
 5. **Customize.** Edit any operation and the path regenerates live, or ask the **AI Assistant**: "use a 3 mm ball for the dome", "add tabs to the cut-out".
 6. **Simulate.** Material-removal simulation with a timeline. Gouges are highlighted in red, and the status bar checks cycle time and machine envelope.
@@ -138,7 +138,8 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 - **Operation templates:** save a set of operations and reuse it on a new part. Templates can be exported and imported.
 - **Pattern and mirror** any operation (grid, circle or mirror). Mirrored copies keep climb milling.
 - **G-code / Pause** operations: M0, M1, a message or your own G-code between operations.
-- **Tapping** with a tap tool library: `G84` where the controller supports it, a floating-holder block on grbl, grblHAL and Marlin.
+- **Thread milling:** the Thread operation works out the thread from each hole's size (ISO metric coarse or fine, or UNC), cuts it in radial passes plus a spring pass, and only threads holes drilled to a tap-drill size. It refuses a cutter too big for the hole, and the library includes small thread mills for M4 to M12. Any spindle speed works, so it's the way to thread on a router.
+- **Tapping** with a tap tool library: `G84` where the controller supports it, a floating-holder block on grbl, grblHAL and Marlin. Only holes drilled for that tap are tapped, and a spindle that can't turn slowly enough to keep the feed within the machine's limits is refused.
 - **Corner reliefs:** dogbone or T-bone cuts on 2D Contour and 2D Pocket, so square parts fit milled pockets.
 
 ### Shop floor
@@ -195,6 +196,8 @@ The engine runs in a Web Worker. Footprints are padded by the grid's positional 
 ```bash
 npm test              # engine, post-processor, linking, gouge, Strategy Lab and updater tests
 npm run test:desktop  # the job tools in a hidden app window, with faked AI answers
+npm run test:stress   # every strategy on a harder test part, checked for gouges and bad moves
+npx electron test/walkthrough.mjs --ai   # full job on the test part with a real AI plan, with screenshots
 ```
 
 | Path | What |
