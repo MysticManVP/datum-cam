@@ -2,7 +2,7 @@
 // (with no false alarms on any post processor's real output).
 // Run: node test/checks.test.mjs
 import assert from 'node:assert/strict';
-import { requireComplete, sweptBox, inspectMotion } from '../public/js/checks.js';
+import { requireComplete, sweptBox, inspectMotion, travelCheck } from '../public/js/checks.js';
 import { postProcess, postSetups, POSTS } from '../public/js/post.js';
 
 // --- every operation must be postable, and the error names the ones that aren't
@@ -77,3 +77,18 @@ for (const post of Object.keys(POSTS)) {
   assert.deepEqual(inspectMotion(code), [], `${post}: names leave the program valid`);
 }
 console.log('names stay inside comments for every post');
+
+// --- machine travel: a through hole goes into the spoilboard, it doesn't leave the machine
+{
+  const env = { min: [0, 0, 0], max: [800, 800, 100] }, off = [-380, -380, 0]; // stock bottom at part Z0, on the bed
+  const op = (name, z0, z1, x0 = 0, x1 = 40) => ({ name, min: [x0, 0, z0], max: [x1, 40, z1] });
+  let r = travelCheck([op('Face', 9, 20), op('Drill', -2, 20)], off, env, 0);
+  assert.deepEqual(r.bad, []); assert.ok(Math.abs(r.below - 2) < 1e-9, 'drill tip 2 mm below the stock');
+  r = travelCheck([op('Too deep', -8, 20)], off, env, 0);
+  assert.deepEqual(r.bad, ['Z- by 8.0'], 'far below the bed is still a problem'); assert.deepEqual(r.ops, ['Too deep']);
+  r = travelCheck([op('High', 0, 104)], off, env, 0); assert.deepEqual(r.bad, ['Z+ by 4.0']);
+  r = travelCheck([op('Side', 0, 20, -400, 10)], off, env, 0); assert.deepEqual(r.bad, ['X- by 20.0']);
+  r = travelCheck([op('Drill', -2, 20)], [-380, -380, 10], env, 0); // bed 10 mm below the machine's reach
+  assert.equal(r.bad.length, 1, 'a bed the tool cannot reach is a problem');
+}
+console.log('machine travel tests passed');

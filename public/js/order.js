@@ -6,7 +6,7 @@ const WALL = new Set(['contour', 'contour2d', 'steepShallow', 'scallop', 'parall
 const HOLES = new Set(['drill', 'bore', 'circular']);
 const LAST = new Set(['chamfer2d', 'engrave', 'vcarve', 'trace']);
 
-// phase numbers (6.5 = thread, after bore/drill on the same holes)
+// phase numbers (6 = drill, 6.2 = bore / circular, so a pre-drilled hole is drilled first; 6.5 = thread, after bore/drill on the same holes)
 function phaseOf(op, ctx) {
   const t = op.type, p = op.params || {};
   if (t === 'face') return 0;
@@ -19,7 +19,7 @@ function phaseOf(op, ctx) {
   if (WALL.has(t)) return p.restOnly ? 3 : 4;
   if (t === 'flat') return 5;
   if (t === 'thread' || t === 'tap') return 6.5;
-  if (HOLES.has(t)) return 6;
+  if (HOLES.has(t)) return 6.2;
   if (LAST.has(t)) return 7;
   return 4;
 }
@@ -105,6 +105,7 @@ export function smartOrder(allOps, ctx = {}) {
     if (thinFinishers.has(o.id)) reasons.push(`Finishing the thin wall right after roughing it, while it still has support (${nm(o)}).`);
     else if (ph === 7) reasons.push(`Moved ${nm(o)} to the end: deburring and engraving go last.`);
     else if (ph === 6.5) reasons.push(`Moved ${nm(o)} after the drilling and boring it follows: threads need the finished hole.`);
+    else if (ph === 6.2) reasons.push(`Moved ${nm(o)} after finishing and drilling: boring opens up holes that are already started.`);
     else if (ph === 6) reasons.push(`Moved ${nm(o)} after finishing: holes are made once the surfaces are done.`);
     else if (ph === 5) reasons.push(`Moved ${nm(o)} after the wall finishing: flat floors are finished last of the milling.`);
     else if (ph === 4) reasons.push(`Moved ${nm(o)} after roughing: finish only after the bulk material is gone.`);

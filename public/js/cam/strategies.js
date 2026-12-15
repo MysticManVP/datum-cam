@@ -994,7 +994,11 @@ function orderHoles(holes, shorten = false) {
 
 function drill(ctx) {
   const { tool, q, stock } = ctx;
-  const holes = orderHoles(holeList(ctx), !!ctx.q.shortRoute);
+  const all = holeList(ctx);
+  // a drill bigger than the hole would ruin it (e.g. a 5 mm drill in a 4.2 mm hole meant for an M5 thread)
+  const fits = tool.type === 'drill' ? all.filter(h => tool.diameter <= h.diameter + 0.05) : all;
+  if (fits.length < all.length) ctx.warn.push(`Skipped ${all.length - fits.length} hole(s) smaller than the Ø${tool.diameter} drill`);
+  const holes = orderHoles(fits, !!ctx.q.shortRoute);
   if (!holes.length) ctx.warn.push('No holes found for drilling');
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const half = ((tool.angle || 118) / 2) * Math.PI / 180;

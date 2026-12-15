@@ -32,6 +32,28 @@ export function sweptBox(a, b, box, radius, bottom = -Infinity, top = box.ztop) 
   return enter;
 }
 
+// Do the toolpaths stay inside the machine's travel? ops: [{ name, min, max }] in part coordinates; off: part -> machine
+// offset; env: { min, max }; stockBottom: Z of the stock's underside. Returns { bad: ['Z+ by 4.0', ...], ops: [names], below }.
+// Cutting slightly below the stock (a drill tip breaking through, a cut-out) goes into the spoilboard. That needs a
+// spoilboard, so it's reported in `below` (mm), but it isn't a machine-travel problem: the stock sits on the bed, which
+// is also the lowest Z, so every through hole would otherwise count as one.
+export const SPOILBOARD_MAX = 5;
+export function travelCheck(ops, off, env, stockBottom) {
+  const worst = new Map(), names = new Set();
+  let below = 0;
+  for (const o of ops) {
+    const under = stockBottom - o.min[2];
+    below = Math.max(below, under);
+    ['X', 'Y', 'Z'].forEach((ax, a) => {
+      const low = env.min[a] - (o.min[a] - off[a]), high = (o.max[a] - off[a]) - env.max[a];
+      const note = (side, by) => { if (!(by > 1e-3)) return; names.add(o.name); worst.set(side, Math.max(worst.get(side) || 0, by)); };
+      if (!(a === 2 && low <= under + 1e-3 && under <= SPOILBOARD_MAX)) note(ax + '-', low);
+      note(ax + '+', high);
+    });
+  }
+  return { bad: [...worst].map(([side, by]) => `${side} by ${by.toFixed(1)}`), ops: [...names], below: below > 0.01 ? below : 0 };
+}
+
 // Reads a program the way a controller does (modal motion, units and positioning) and returns problems
 // as [['bad', message], ...]. Catches what simple text searches miss, such as "G01X5" or a modal "X2" after M5.
 export function inspectMotion(code) {

@@ -214,11 +214,11 @@ Bug reports and pull requests are welcome. Please run `npm test` before opening 
 
 ## Credits
 
-- **Demo part:** "Circle Diamond Square Test" by cyberreefguru ([Printables](https://www.printables.com/model/50282-circle-diamond-square-test)), licensed CC BY-NC-SA 4.0. See [`assets/demo/CREDITS.md`](assets/demo/CREDITS.md).
+- **Test part** (used by the automated tests only): "Circle Diamond Square Test" by cyberreefguru ([Printables](https://www.printables.com/model/50282-circle-diamond-square-test)), licensed CC BY-NC-SA 4.0. See [`assets/demo/CREDITS.md`](assets/demo/CREDITS.md).
 - **Polygon clipping:** Clipper 6.4.2 by Angus Johnson, Boost Software License 1.0.
 - **Look and feel:** colours based on the "Graphite" and "Cupertino" theme tokens from [SolidCraft](https://github.com/tangency-labs/solidcraft) (MIT OR Apache-2.0). No SolidCraft icons, names or logos are used.
 - **Fonts:** IBM Plex Sans / Mono (SIL Open Font License 1.1) via @fontsource.
 
 ## License
 
-Datum CAM is licensed under the [GNU General Public License v3.0](LICENSE). The demo part in `assets/demo/` keeps its own CC BY-NC-SA 4.0 license.
+Datum CAM is licensed under the [GNU General Public License v3.0](LICENSE). `assets/demo/circle-diamond-square.stl` keeps its own CC BY-NC-SA 4.0 license.

@@ -15,6 +15,7 @@ assert.equal(threadForHole(5.02).name, 'M6');
 assert.equal(threadForHole(8.5).name, 'M10');
 assert.equal(threadForHole(6.6), null, 'a 6.6 mm clearance hole is not a tapped hole');
 assert.equal(threadForHole(9), null);
+for (const plain of [9.95, 10, 12.1, 5.2, 4]) assert.equal(threadForHole(plain), null, `a plain ${plain} mm hole is not a tapped hole`);
 assert.equal(threadForHole(5.1, 'UNC').name, '1/4-20');
 assert.equal(threadForHole(10.5, 'ISO metric fine').name, 'M12×1.5');
 assert.ok(holeFitsTap(4.2, 5, 0.8) && !holeFitsTap(6.6, 5, 0.8) && holeFitsTap(6.8, 8, 1.25));

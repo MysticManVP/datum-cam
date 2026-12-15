@@ -95,7 +95,7 @@ console.log('tap.test.mjs: all checks passed');
   let r = tapWith(tool, 'tap-drill size');
   assert.equal(r.out.moves.filter(m => m.dwell).length, 0, 'M10 tap skips the Ø9.95 hole');
   assert.ok(r.warn.some(w => /skipped 1 other hole/.test(w)));
-  r = tapWith({ ...tool, diameter: 12, pitch: 1.75 }, 'tap-drill size'); // M12: tap drill 10.2, within tolerance of 9.95
-  assert.equal(r.out.moves.filter(m => m.dwell).length, 1, 'M12 tap takes the Ø9.95 hole');
+  r = tapWith({ ...tool, diameter: 12, pitch: 1.75 }, 'tap-drill size'); // M12: tap drill 10.2
+  assert.equal(r.out.moves.filter(m => m.dwell).length, 0, 'a plain Ø9.95 hole is not an M12 tap-drill hole');
   console.log('tap picks only tap-drill-size holes by default');
 }

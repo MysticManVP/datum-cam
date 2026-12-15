@@ -98,6 +98,38 @@ app.whenReady().then(async () => {
   await until("!q('.aitask')", 'lab closed');
   assert.equal(await run("q('#reviewJob').dataset.ready"), 'true', 'original job and its simulation are kept');
 
+  // the demo's through hole: the drill tip goes 2 mm below the part, which must not lock the user out of the plans,
+  // and an AI that gives the clearance height as an absolute Z (95 on a 100 mm machine) must not leave the travel
+  step('Compare AI plans that drill through the part');
+  await run(`window.fakeAI = () => ({ plans: [0, 45, 90].map(angle => ({ summary: 'Face and drill', operations: [
+      { type: 'face', name: 'Face', toolId: 'T1', params: { angle, clearance: 95 } }, { type: 'drill', name: 'Drill through', toolId: 'T6', params: {} }] })) });
+    click('#aiVariants')`);
+  await until("q('#aRun')", 'plan dialog');
+  await run("click('#aRun')");
+  await until("q('.lab-dialog') || q('.err-line')", 'comparison with a through hole');
+  console.log('  envelope:', await run("q('#envCheck').innerText"), '| cards:', await run("[...document.querySelectorAll('.lab-dialog article > p:first-of-type')].map(p => p.innerText).join(' / ')"));
+  assert.equal(await run("document.querySelectorAll('.lab-dialog article button:enabled').length"), 3, 'every plan can be chosen');
+  assert.doesNotMatch(await run("q('#envCheck').innerText"), /Outside/, 'stays inside the machine travel');
+  assert.match(await run("q('#envCheck').innerText"), /2\.0 mm below/, 'says it cuts below the part');
+  await run("click('.lab-dialog header button')");
+  await until("!q('.aitask')", 'lab closed');
+
+  step('A plan with a real problem can still be picked, and the app stays usable');
+  await run(`window.fakeAI = () => ({ plans: [0, 45, 90].map(angle => ({ summary: 'Too deep', operations: [{ type: 'face', name: 'Deep face', toolId: 'T1', params: { angle, bottom: 12 } }] })) });
+    click('#aiVariants')`);
+  await until("q('#aRun')", 'plan dialog');
+  await run("click('#aRun')");
+  await until("q('.lab-dialog')", 'comparison with conflicts');
+  assert.equal(await run("q('.lab-dialog article button').innerText"), 'Use anyway');
+  await run("click('.lab-dialog article button')");
+  await until("q('.review') && !q('.aitask')", 'review after picking it');
+  await run("click('#mClose')");
+  assert.equal(await run("q('.tl-chip').innerText.includes('Deep face')"), true, 'the plan was applied');
+  await run("click('#undoJob')");
+  await until("!q('#timeline').innerText.includes('Deep face')", 'undo still works afterwards');
+  await until("q('#cycleTime').innerText.includes('Total cycle time')", 'previous job regenerated');
+  await new Promise(r => setTimeout(r, 1000));
+
   step('Compare AI plans (faked AI)');
   await run(`window.fakeAI = () => ({ plans: [0, 45, 90].map(angle => ({ summary: 'Face at ' + angle, operations: [{ type: 'face', name: 'Face ' + angle, toolId: 'T1', params: { angle } }] })) });
     click('#aiVariants')`);
@@ -115,7 +147,7 @@ app.whenReady().then(async () => {
   step('Test repairs (faked AI)');
   await run(`const id = JSON.parse(localStorage.getItem('datum.project.' + JSON.parse(localStorage.getItem('datum.projects')).active)).ops[0].id;
     window.aiCalls = 0;
-    window.fakeAI = () => ({ reply: 'Set the face bottom', actions: [{ action: 'update', id, params: { bottom: window.aiCalls === 1 ? 7 : 9 } }] });
+    window.fakeAI = () => ({ reply: 'Set the face bottom', actions: [{ action: 'update', id, params: { bottom: window.aiCalls === 1 ? 12 : 20 } }] });
     q('#chatText').value = 'Change the face bottom'; q('#chatForm').requestSubmit();`);
   await new Promise(r => setTimeout(r, 2500)); // chat edit cuts too deep, then regenerates
   await run("click('#repair')");
@@ -124,9 +156,9 @@ app.whenReady().then(async () => {
   await until("q('.lab-dialog')", 'repair results');
   console.log(await run("q('.lab-dialog').innerText.slice(0, 500)"));
   assert.equal(await run('window.aiCalls'), 2, 'one chat edit and one repair request');
-  assert.equal(await run("q('.lab-dialog article button').disabled"), true, 'current job (with the gouge) cannot be chosen');
-  assert.equal(await run("document.querySelectorAll('.lab-dialog article button:enabled').length"), 1, 'the repair can be chosen');
-  await run("click('.lab-dialog article button:enabled')");
+  assert.equal(await run("q('.lab-dialog article button').innerText"), 'Use anyway', 'current job is marked as having a problem');
+  assert.equal(await run("q('.lab-dialog article:nth-child(2) button').innerText"), 'Use this option', 'the repair is clean');
+  await run("click('.lab-dialog article:nth-child(2) button')");
   await until("q('.review')", 'review after repair');
 
   assert.deepEqual(errors, [], 'no page errors');

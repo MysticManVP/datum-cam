@@ -19,8 +19,9 @@ export const THREADS = {
 };
 export const THREAD_STANDARDS = Object.keys(THREADS);
 
-// How close a hole must be to a tap-drill size to count as one (drilled and modelled holes vary a little).
-const tolFor = d => Math.max(0.12, d * 0.025);
+// How close a hole must be to a tap-drill size to count as one. Tight on purpose: holes are measured exactly from the
+// model, and a plain 10 mm hole must not be taken for an M12 tap drill (10.2 mm).
+const tolFor = () => 0.08;
 
 // The standard thread whose tap drill matches this hole, or null. { name, major, pitch, drill }
 export function threadForHole(diameter, standard = 'ISO metric coarse') {

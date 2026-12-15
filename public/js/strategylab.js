@@ -73,6 +73,8 @@ export function revision(state, ops) {
 }
 
 // Side-by-side cards; resolves to the chosen row, or null to keep the original.
+// An option with a problem shows it in red but can still be picked: it's a starting point to edit, and posting runs its
+// own checks.
 // same: options left out because they made exactly the same toolpaths as one shown.
 export function chooseTrial(rows, esc, fmt, same = []) {
   const dlg = document.createElement('dialog');
@@ -102,13 +104,13 @@ export function chooseTrial(rows, esc, fmt, same = []) {
         ${line('Conflicts / warnings', `${m.conflicts} / ${m.warnings}`)}${line('Wall stock left', `${rep.wall.toFixed(2)} mm`)}${line('Floor stock left', `${rep.floor.toFixed(2)} mm`)}
         <p>${esc(r.summary || '')}</p>
         <details><summary>Operations</summary>${r.data.ops.filter(o => o.visible !== false).map(o => `<p><b>${esc(o.name)}</b> · ${fmt(o.stats?.seconds || 0)}${o.reason ? '<br>' + esc(o.reason) : ''}</p>`).join('')}</details>
-        <button class="primary" value="${i}" ${r.block ? 'disabled' : ''}>Use this option</button></article>`;
+        <button ${r.block ? '' : 'class="primary"'} value="${i}">${r.block ? 'Use anyway' : 'Use this option'}</button></article>`;
     }).join('');
   };
   render(0);
   dlg.querySelector('input').oninput = e => render(e.target.value);
   return new Promise(resolve => {
-    dlg.onclose = () => { const choice = rows[dlg.returnValue]; dlg.remove(); resolve(choice?.data && !choice.block ? choice : null); };
+    dlg.onclose = () => { const choice = rows[dlg.returnValue]; dlg.remove(); resolve(choice?.data ? choice : null); };
     document.body.append(dlg); dlg.showModal();
   });
 }

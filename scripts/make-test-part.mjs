@@ -2,13 +2,13 @@
 //   120 × 80 × 30 mm block with rounded corners, a 36 mm freeform dome on top (up to Z 36),
 //   a deep rounded pocket with a round island, a slot, a lower shoulder with four blind tapped holes,
 //   a counterbored through hole, four through holes, and two small pockets 1.2 mm apart (thin wall).
-// Run: node scripts/make-test-part.mjs
+// With --demo it writes assets/demo/bracket.stl instead: the 80 × 56 × 20 mm demo part in the app.
+// Run: node scripts/make-test-part.mjs [--demo]
 import fs from 'node:fs';
 import * as THREE from 'three';
 import { SCALE, boolOp, rectPath, diskPath, splitRegion, toMM } from '../public/js/cam/slice.js';
 
 const TOL = 0.004; // circle facet tolerance (mm)
-const W = 120, L = 80, TOP = 30;
 
 // ---- 2D shapes (Clipper integer paths)
 function roundRect(x0, y0, x1, y1, r) {
@@ -26,18 +26,35 @@ function paint(shape, z, tag) {
   regions = regions.map(r => ({ ...r, paths: boolOp('diff', r.paths, shape) })).filter(r => r.paths.length);
   if (z > 0 && inside.length) regions.push({ paths: inside, z, tag });
 }
-paint(roundRect(0, 0, W, L, 6), TOP, 'top');
-paint(boolOp('inter', [rectPath(96, -1, W + 1, L + 1)], roundRect(0, 0, W, L, 6)), 20, 'shoulder');
-paint(roundRect(15, 23, 65, 57, 6), 16, 'pocket');
-paint(disk(40, 40, 7), 26, 'island');
-paint(slot(78, 12, 68, 8), 22, 'slot');
-paint(roundRect(12, 62, 24, 74, 2), 24, 'pocketA');
-paint(roundRect(25.2, 62, 37.2, 74, 2), 24, 'pocketB');       // 1.2 mm wall to pocket A
-paint(disk(108, 60, 8), 14, 'counterbore');
-paint(disk(108, 60, 4.5), 0);                                    // through
-for (const [x, y] of [[104, 12], [112, 12], [104, 26], [112, 26]]) paint(disk(x, y, 2.1), 10, 'tapped'); // Ø4.2 blind, 10 deep
-for (const [x, y] of [[7, 7], [88, 7], [88, 73], [7, 50]]) paint(disk(x, y, 3.3), 0);             // Ø6.6 through
-const DOME = { x: 50, y: 11, r: 9, h: 6 };
+// two parts from the same kit: the demo in the app (small, machines cleanly with the default tools) and the taller test bracket
+const demo = process.argv.includes('--demo');
+const [W, L, TOP] = demo ? [80, 56, 16] : [120, 80, 30];
+const DOME = demo ? { x: 27, y: 8, r: 7, h: 4 } : { x: 50, y: 11, r: 9, h: 6 };
+if (demo) {
+  paint(roundRect(0, 0, W, L, 5), TOP, 'top');
+  paint(boolOp('inter', [rectPath(62, -1, W + 1, L + 1)], roundRect(0, 0, W, L, 5)), 11, 'shoulder');
+  paint(roundRect(10, 16, 44, 40, 4), 8, 'pocket');
+  paint(disk(27, 28, 5), 13, 'island');
+  paint(slot(53, 12, 44, 7), 11, 'slot');
+  paint(roundRect(10, 44, 20, 52, 2), 12, 'pocketA');
+  paint(roundRect(21.2, 44, 31.2, 52, 2), 12, 'pocketB');      // 1.2 mm wall to pocket A
+  paint(disk(71, 42, 6), 7, 'counterbore');
+  paint(disk(71, 42, 3.3), 0);                                  // Ø6.6 through
+  for (const [x, y] of [[67, 10], [75, 10], [67, 20], [75, 20]]) paint(disk(x, y, 2.1), 3, 'tapped'); // Ø4.2 blind (M5), 8 deep
+  for (const [x, y] of [[5.5, 5.5], [44, 6], [5.5, 50.5], [44, 50]]) paint(disk(x, y, 2.75), 0);    // Ø5.5 through
+} else {
+  paint(roundRect(0, 0, W, L, 6), TOP, 'top');
+  paint(boolOp('inter', [rectPath(96, -1, W + 1, L + 1)], roundRect(0, 0, W, L, 6)), 20, 'shoulder');
+  paint(roundRect(15, 23, 65, 57, 6), 16, 'pocket');
+  paint(disk(40, 40, 7), 26, 'island');
+  paint(slot(78, 12, 68, 8), 22, 'slot');
+  paint(roundRect(12, 62, 24, 74, 2), 24, 'pocketA');
+  paint(roundRect(25.2, 62, 37.2, 74, 2), 24, 'pocketB');       // 1.2 mm wall to pocket A
+  paint(disk(108, 60, 8), 14, 'counterbore');
+  paint(disk(108, 60, 4.5), 0);                                    // through
+  for (const [x, y] of [[104, 12], [112, 12], [104, 26], [112, 26]]) paint(disk(x, y, 2.1), 10, 'tapped'); // Ø4.2 blind, 10 deep
+  for (const [x, y] of [[7, 7], [88, 7], [88, 73], [7, 50]]) paint(disk(x, y, 3.3), 0);             // Ø6.6 through
+}
 paint(disk(DOME.x, DOME.y, DOME.r), TOP, 'dome');                // flush at its edge, freeform inside
 
 // ---- mesh
@@ -88,7 +105,7 @@ for (let k = 0; k < rings; k++) for (let j = 0; j < n; j++) {
 
 // ---- binary STL
 const buf = Buffer.alloc(84 + tris.length * 50);
-buf.write('Datum CAM test bracket', 0);
+buf.write(demo ? 'Datum CAM demo bracket' : 'Datum CAM test bracket', 0);
 buf.writeUInt32LE(tris.length, 80);
 tris.forEach((t, i) => {
   const o = 84 + i * 50;
@@ -97,6 +114,7 @@ tris.forEach((t, i) => {
   nrm.forEach((x, k) => buf.writeFloatLE(x / len, o + k * 4));
   t.flat().forEach((x, k) => buf.writeFloatLE(x, o + 12 + k * 4));
 });
-fs.mkdirSync('samples', { recursive: true });
-fs.writeFileSync('samples/test-bracket.stl', buf);
-console.log(`samples/test-bracket.stl: ${tris.length} triangles, levels ${levels.join(', ')}, dome to Z ${TOP + DOME.h}`);
+const file = demo ? 'assets/demo/bracket.stl' : 'samples/test-bracket.stl';
+if (!demo) fs.mkdirSync('samples', { recursive: true });
+fs.writeFileSync(file, buf);
+console.log(`${file}: ${tris.length} triangles, levels ${levels.join(', ')}, dome to Z ${TOP + DOME.h}`);

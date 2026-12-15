@@ -6,7 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DEFAULT_TOOLS, TOOL_TYPES, MATERIALS, RIGIDITY, calcFeeds, clampFeeds, toolLabel, holderGeom, DEFAULT_HOLDER } from './tools.js';
 import { POSTS, postProcess, estimateTime, bounds as moveBounds } from './post.js';
 import { StockSim, Timeline, COMPARE_LEGEND } from './sim.js';
-import { requireComplete, sweptBox, inspectMotion } from './checks.js';
+import { requireComplete, sweptBox, inspectMotion, travelCheck } from './checks.js';
 import { threadForHole } from './cam/threads.js';
 import { cleanProject, cleanTool, cleanName, cleanFeeds } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial } from './strategylab.js';
@@ -155,6 +155,22 @@ function machineOffset() {
   const s = stockBox() || { xmin: 0, ymin: 0, zmin: 0 };
   const e = state.machine.envelope, p = placementOf();
   return new THREE.Vector3(s.xmin - (e.min[0] + +p[0]), s.ymin - (e.min[1] + +p[1]), s.zmin - +state.machine.tableZ);
+}
+
+// Highest tool-tip Z the machine can reach, in part coordinates.
+const travelTop = () => state.machine.envelope.max[2] + machineOffset().z;
+// Safe height for moves between operations and at the end of a program: above the stock and clamps, inside the travel.
+function programSafeZ() {
+  const sb = stockBox(); if (!sb) return 10;
+  const top = Math.max(sb.zmax, ...fixtureBoxes().map(f => f.ztop));
+  return Math.max(top + 1, Math.min(top + 10, travelTop()));
+}
+// Machine-travel check of everything generated in this setup (null when nothing is).
+function travelStatus() {
+  const done = state.ops.filter(o => o.status === 'ok' && o.stats && !toolless(o)), sb = stockBox();
+  if (!done.length || !sb) return null;
+  const off = machineOffset();
+  return travelCheck(done.map(o => ({ name: o.name, min: o.stats.bounds.min, max: o.stats.bounds.max })), [off.x, off.y, off.z], state.machine.envelope, sb.zmin);
 }
 
 // ------------------------------------------------------------------ persistence + projects
@@ -413,7 +429,7 @@ async function gatherSetups() {
       const sb = stockBox();
       let entries;
       try { entries = completeEntries(ops); } catch (e) { throw new Error(`${su.name}: ${e.message}`); }
-      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: sb ? sb.zmax + 10 : 10, entries });
+      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries });
     }
   } finally { busy(null); await switchSetup(origin, { regen: false }); }
   return out;
@@ -600,13 +616,10 @@ function renderTree() {
     const b = document.createElement('button'); b.className = 'primary cta'; b.innerHTML = icon('upload') + 'Import part (STL, STEP, OBJ…)'; b.onclick = importPart; t.appendChild(b);
     const d = document.createElement('button'); d.className = 'cta'; d.innerHTML = icon('part') + 'Try the demo part'; t.appendChild(d);
     d.onclick = async () => {
-      // Demo: "Circle Diamond Square Test" by cyberreefguru (printables.com/model/50282), CC BY-NC-SA.
-      let r = await fetch('/assets/demo/circle-diamond-square.stl');
-      let name = 'circle-diamond-square.stl';
-      if (!r.ok) { r = await fetch('/samples/demo-part.stl'); name = 'demo-part.stl'; }
+      // made by scripts/make-test-part.mjs --demo
+      const name = 'demo-bracket.stl', r = await fetch('/assets/demo/bracket.stl');
       if (!r.ok) return toast('Demo part missing', 'warn');
       await loadPartFile(new File([await r.blob()], name), { units: 'mm' });
-      if (name.startsWith('circle')) toast('Demo part: “Circle Diamond Square Test” by cyberreefguru on Printables (CC BY-NC-SA 4.0)', 'ok');
     };
   }
   }
@@ -1187,7 +1200,7 @@ function fixtureBoxes() {
 function genRequest(op, tool) {
   return {
     op: { type: op.type, params: op.params }, tool, stock: stockBox(), fixtures: fixtureBoxes(),
-    machine: { ...state.machine.limits, rigidity: state.machine.rigidity, safeMode: state.settings.safeMode, fixtureClearance: state.settings.fixtureClearance },
+    machine: { ...state.machine.limits, travelTop: travelTop(), rigidity: state.machine.rigidity, safeMode: state.settings.safeMode, fixtureClearance: state.settings.fixtureClearance },
   };
 }
 function dynamics() {
@@ -1400,17 +1413,11 @@ function updateTotals() {
   // envelope check
   const el = $('#envCheck');
   const gc = clearanceIssue(), gcHtml = gc ? `<span class="bad-txt">✗ Part is too tall to fit under the gantry by ${gc.overBy.toFixed(1)} mm</span>` : '';
-  if (!done.length) { el.innerHTML = gcHtml; return; }
-  const off = machineOffset(), e = state.machine.envelope;
-  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-  for (const o of done) for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a], o.stats.bounds.min[a]); max[a] = Math.max(max[a], o.stats.bounds.max[a]); }
-  const offA = [off.x, off.y, off.z], bad = [];
-  ['X', 'Y', 'Z'].forEach((ax, a) => {
-    const lo = min[a] - offA[a], hi = max[a] - offA[a];
-    if (lo < e.min[a] - 1e-3) bad.push(`${ax}- by ${(e.min[a] - lo).toFixed(1)}`);
-    if (hi > e.max[a] + 1e-3) bad.push(`${ax}+ by ${(hi - e.max[a]).toFixed(1)}`);
-  });
-  el.innerHTML = bad.length ? `<span class="bad-txt">✗ Outside machine envelope: ${bad.join(', ')} mm</span>` : '<span class="ok-txt">✓ Toolpaths fit machine envelope</span>';
+  const tr = travelStatus();
+  if (!tr) { el.innerHTML = gcHtml; return; }
+  el.title = tr.bad.length ? `Caused by: ${tr.ops.join(', ')}` : '';
+  el.innerHTML = tr.bad.length ? `<span class="bad-txt">✗ Outside machine envelope: ${tr.bad.join(', ')} mm</span>` : '<span class="ok-txt">✓ Toolpaths fit machine envelope</span>';
+  if (tr.below) el.innerHTML += ` <span class="warn-txt">· cuts ${tr.below.toFixed(1)} mm below the stock</span>`;
   if (gcHtml) el.innerHTML += '<br>' + gcHtml;
 }
 // Highest point of stock/clamps in machine coords vs. the bottom of the gantry beam (simple model only).
@@ -2103,7 +2110,7 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     panel.status('Sent 4 views + feature analysis + your tools and machine limits');
     const r = await runAI(panel, {
       kind: 'plan', images: shots, label: `${aiName()} is planning the toolpaths`,
-      prompt: planPrompt({ summary, material: state.material, setup: state.setups.length > 1 ? { name: activeSetup()?.name, workOffset: activeSetup()?.workOffset, flipped: !!activeSetup()?.flipped } : null, machine: { ...state.machine.limits, stiffness: RIGIDITY[state.machine.rigidity]?.name, safeFirstCut: !!state.settings.safeMode }, tools: state.tools, quality, deburr, stock: stockBox(),
+      prompt: planPrompt({ summary, material: state.material, setup: state.setups.length > 1 ? { name: activeSetup()?.name, workOffset: activeSetup()?.workOffset, flipped: !!activeSetup()?.flipped } : null, machine: { ...state.machine.limits, roomAboveStockTop: +(travelTop() - stockBox().zmax).toFixed(1), stiffness: RIGIDITY[state.machine.rigidity]?.name, safeFirstCut: !!state.settings.safeMode }, tools: state.tools, quality, deburr, stock: stockBox(),
         notes: [notes, fixtureBoxes().length ? `Clamps / keep-out zones (part coordinates, toolpaths must stay clear): ${JSON.stringify(fixtureBoxes().map(f => ({ kind: f.kind, x: [+f.xmin.toFixed(1), +f.xmax.toFixed(1)], y: [+f.ymin.toFixed(1), +f.ymax.toFixed(1)], top: +f.ztop.toFixed(1) })))}` : ''].filter(Boolean).join(String.fromCharCode(10)) }) + (compare ? compareInstruction : ''),
     });
     if (compare) {
@@ -2501,7 +2508,7 @@ function openPostDialog() {
     for (const o of ops) if (o.status !== 'ok' && (toolless(o) || toolById(o.toolId))) await generateOp(o);
     return completeEntries(ops);
   };
-  const opts = () => ({ ...p, arcs: p.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: stockBox().zmax + 10, workOffset: activeSetup()?.workOffset || 'G54', toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange, probe: st.probe });
+  const opts = () => ({ ...p, arcs: p.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: programSafeZ(), workOffset: activeSetup()?.workOffset || 'G54', toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange, probe: st.probe });
   const allMode = () => dlg.querySelector('#pScope')?.value === 'all';
   const syncScope = () => { const a = allMode(); dlg.querySelector('#pOpsBox').classList.toggle('hidden', a); dlg.querySelector('#pOut')?.classList.toggle('hidden', !a); dlg.querySelector('#pOutL')?.classList.toggle('hidden', !a); };
   dlg.querySelector('#pScope')?.addEventListener('change', syncScope);
@@ -3670,6 +3677,9 @@ function openRateCut(op) {
 }
 
 // ------------------------------------------------------------------ G-code check before saving
+// What to change when toolpaths leave the machine's travel.
+const travelHint = tr => tr.bad.some(b => /^[XY]/.test(b)) ? 'Move the part on the bed (Setup → Position on machine).'
+  : tr.bad.some(b => b.startsWith('Z+')) ? 'The stock and clamps are too tall for the Z travel.' : 'Raise the Bottom height, or put the stock on something.';
 function checkGcode(code, postKey) {
   const lim = state.machine.limits, issues = [];
   const P = POSTS[postKey] || {};
@@ -3691,8 +3701,9 @@ function checkGcode(code, postKey) {
   if (longLines) issues.push(['warn', `${longLines} line(s) are longer than GRBL’s 80-character limit.`]);
   if (lim.maxFeedXY && maxF * k > lim.maxFeedXY * 1.001) issues.push(['bad', `Feed F${maxF} is above your machine’s max ${lim.maxFeedXY} mm/min.`]);
   if (lim.maxRPM && maxS > lim.maxRPM) issues.push(['bad', `Spindle S${maxS} is above your max ${lim.maxRPM} rpm.`]);
-  const env = $('#envCheck').textContent;
-  if (/Outside/.test(env)) issues.push(['bad', env.replace(/^✗\s*/, '') + ' — check your zero point and stock position.']);
+  const tr = travelStatus();
+  if (tr?.bad.length) issues.push(['bad', `Outside the machine’s travel: ${tr.bad.join(', ')} mm, in ${tr.ops.join(', ')}. ${travelHint(tr)}`]);
+  if (tr?.below) issues.push(['warn', `Cuts ${tr.below.toFixed(1)} mm below the stock: put a spoilboard under it.`]);
   if (P.toolChange === 'pause' && state.settings.toolChange === 'm6') issues.push(['warn', 'This post can’t do automatic tool changes; it will pause instead.']);
   if (!issues.length) issues.push(['ok', `Looks good for ${P.name || postKey}: units, positioning, spindle, feeds and speeds are all within your machine’s limits.`]);
   return issues;
@@ -3705,7 +3716,7 @@ function resumeFromSim() {
   const idx = Math.min(tl.indexAt(sim.t), tl.segs.length - 1);
   const s = tl.segs[idx];
   const e = tl.entries[s.ei];
-  const sb = stockBox(), safe = sb.zmax + 10;
+  const sb = stockBox(), safe = programSafeZ();
   const startPt = s.a || [e.moves[s.i + 1], e.moves[s.i + 2], e.moves[s.i + 3]];
   const rest = e.moves.slice(s.i);
   const lead = new Float32Array([0, startPt[0], startPt[1], safe, 0, startPt[0], startPt[1], Math.max(startPt[2], sb.zmax) + 2, 2, startPt[0], startPt[1], startPt[2]]);
@@ -3832,7 +3843,7 @@ function jobStatus(ops = visibleOps()) {
   else {
     const missing = ops.filter(o => !usableForPost(o));
     if (missing.length) block = `Generate or fix: ${missing.map(o => o.name).join(', ')}`;
-    else if (/Outside/.test($('#envCheck')?.textContent || '')) block = 'Toolpaths go outside the machine travel';
+    else if (travelStatus()?.bad.length) { const tr = travelStatus(); block = `Outside the machine travel: ${tr.bad.join(', ')} mm (${tr.ops.join(', ')}). ${travelHint(tr)}`; }
     else if (!result) block = last ? 'Job changed since the last simulation' : 'Not simulated yet';
     else if (result.gouges || result.fixtures || result.holders || result.shanks) block = 'Simulation found conflicts';
   }
@@ -4083,7 +4094,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
     for (const op of state.ops) if (op.moves) viewer.setToolpath(op.id, op.moves, { visible: op.visible !== false });
     status('Ready'); renderTree(); renderProps(); updateTotals(); persist();
   }
-  if (chosen) { toast(`${chosen.name} applied. Check what each operation covers before posting.`, 'ok'); reviewJob(); }
+  if (chosen) { toast(chosen.block ? `${chosen.name} applied. Still to fix: ${chosen.block}` : `${chosen.name} applied. Check what each operation covers before posting.`, chosen.block ? 'warn' : 'ok'); reviewJob(); }
 }
 function applyTrialPlan(plan, mode, deburr) {
   validTrial(plan, OPS, state.tools);

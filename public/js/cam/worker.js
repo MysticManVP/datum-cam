@@ -401,6 +401,11 @@ function generate(msg) {
   const clear = Number(machine?.fixtureClearance) || 3;
   const Hfix = withFixtures(H, fixtures, clear);
   const topRef = Math.max(stock.zmax, ...(fixtures || []).map(f => f.ztop));
+  // rapids stay inside the machine's Z travel: clearance and retract heights are measured from the top of the stock and
+  // clamps, so a large one (often meant as an absolute Z) would lift the tool out of reach
+  const room = Number.isFinite(machine?.travelTop) ? Math.max(1, machine.travelTop - topRef) : Infinity;
+  if (q.clearance > room) { warn.push(`Clearance height ${+q.clearance} → ${+room.toFixed(1)} mm above the stock and clamps (top of the machine’s Z travel)`); q.clearance = room; }
+  if (q.retract > q.clearance) q.retract = q.clearance;
   const useRemain = msg.useRemain && remain;
   const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, fixtures: fixtures || [], remain: useRemain ? remain.grid : null };
   if (q.restOnly && !useRemain) warn.push('Rest machining needs the operations before this one — generate all to apply it');

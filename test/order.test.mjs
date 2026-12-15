@@ -27,6 +27,7 @@ check(r.order.at(-1) === 'chamfer', 'chamfer last');
 
 r = run([op('thr', 'thread', 'T1'), op('bore', 'bore', 'T2'), op('dr', 'drill', 'T1')]);
 check(idx(r, 'thr') > idx(r, 'bore') && idx(r, 'thr') > idx(r, 'dr'), 'thread after bore and drill');
+check(idx(r, 'dr') < idx(r, 'bore'), 'pre-drill before boring');
 
 r = run([op('drill', 'drill', 'T2'), op('spot', 'drill', 'T3'), op('rough', 'adaptive', 'T1')]);
 check(r.order[0] === 'spot' && idx(r, 'rough') < idx(r, 'drill'), 'spot drill first, drilling after roughing');
