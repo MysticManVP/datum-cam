@@ -1,0 +1,10 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "script",
+  "author": "Datum CAM",
+  "description": {
+    "": "Export to Datum CAM: saves your machine's shapes, part tree, joints and travel limits in one file. Reads the design only and never changes it."
+  },
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

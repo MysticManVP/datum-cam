@@ -1,5 +1,5 @@
 // Desktop workflow test for the job tools: Job review, undo / redo, search, GPU replay, Optimize,
-// Compare AI plans and Test repairs. Runs the real app in a hidden Electron window with a throwaway profile.
+// Compare AI plans, Test repairs and the Add Machine wizard. Runs the real app in a hidden Electron window with a throwaway profile.
 // AI answers are faked inside the page, so no AI account is used.
 // Run: npm run test:desktop
 import { app, BrowserWindow } from 'electron';
@@ -7,6 +7,8 @@ import { startServer } from '../server/index.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { zipSync } from 'three/examples/jsm/libs/fflate.module.js';
+import { exported, R0, at } from './machine-fixture.mjs';
 
 app.setPath('userData', fs.mkdtempSync(path.join(app.getPath('temp'), 'datum-smoke-')));
 app.whenReady().then(async () => {
@@ -160,6 +162,36 @@ app.whenReady().then(async () => {
   assert.equal(await run("q('.lab-dialog article:nth-child(2) button').innerText"), 'Use this option', 'the repair is clean');
   await run("click('.lab-dialog article:nth-child(2) button')");
   await until("q('.review')", 'review after repair');
+
+  step('Add Machine wizard: import, AI edits (faked), motion, save');
+  await run("if (q('#mClose')) click('#mClose')");
+  const bytes = Buffer.from(zipSync(exported(R0.yUp))).toString('base64');
+  const drop = () => run(`(() => { const b = Uint8Array.from(atob('${bytes}'), c => c.charCodeAt(0)); const dt = new DataTransfer(); dt.items.add(new File([b], 'Test CNC.datummachine'));
+    q('.viewport-wrap').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); })()`);
+  const machine = () => run("JSON.parse(localStorage.getItem('datum.global')).machine");
+  const before = await machine(), opsBefore = await run('opCount()');
+  await drop(); await until("q('.mwiz-tree')", 'machine imported');
+  assert.match(await run("q('.mwiz-tree').innerText"), /Z Axis[\s\S]*Enclosure/);
+  await run("document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))");
+  assert.equal(await run('opCount()'), opsBefore, 'shortcuts do not reach the job');
+  await run("click('.mwiz [data-a=close]')"); await until("!q('.mwiz')");
+  assert.deepEqual(await machine(), before, 'closing without saving changes nothing');
+  await drop(); await until("q('.mwiz-tree')");
+  await run(`window.fakeAI = () => ({ reply: 'Done <b>x</b>', actions: [{ action: 'look', parts: [${at('Table:1')}], opacity: 40, button: true }, { action: 'set', field: 'spoilboard', value: 18 }, { action: 'set', field: 'controller', value: 'grblHAL' }, { action: 'set', field: 'xTravel', value: 280 }] });
+    q('.mwiz textarea').value = 'table 40%, 18 mm board'; q('.mwiz form').requestSubmit()`);
+  await until("/Spoilboard 18 mm/.test(q('.mwiz-log').innerText)", 'AI edits applied');
+  assert.equal(await run("q('.mwiz-log b')"), null, 'AI text is shown as text');
+  await run("button('3. Motion').click()");
+  assert.match(await run("q('.mwiz-axis[data-x=x]').innerText"), /280 mm[\s\S]*set by you/);
+  await run("button('5. Check').click(); button('Save machine').click()"); await until("!q('.mwiz')", 'saved');
+  const m = await machine();
+  assert.deepEqual([m.envelope.max[0] - m.envelope.min[0], m.envelope.max[1] - m.envelope.min[1], m.envelope.max[2] - m.envelope.min[2]].map(Math.round), [280, 400, 100]);
+  assert.equal(m.limits.controller, 'grblHAL'); assert.equal(m.tableZ, 868); assert.equal(m.ai, null);
+  assert.deepEqual(await run("[...document.querySelectorAll('.machine-part')].map(b => b.textContent)"), ['Panels', 'Table']);
+  await run("click('.machine-part')"); assert.equal(await run("q('.machine-part').classList.contains('off')"), true);
+  await new Promise(r => setTimeout(r, 700)); await wc.reload(); await new Promise(r => setTimeout(r, 1500));
+  await until("document.querySelector('#undoJob')?.onclick && document.querySelectorAll('.machine-part').length === 2", 'machine is back after a restart');
+  assert.equal(await run("document.querySelector('.machine-part').classList.contains('off')"), true, 'and remembers what was hidden');
 
   assert.deepEqual(errors, [], 'no page errors');
   console.log('desktop smoke test passed');

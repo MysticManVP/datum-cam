@@ -8,6 +8,7 @@ import { ask, status, extractJson, usage, findClaude, findCodex, findGemini, gem
 import { markFakeInstalled, startSignin } from './cliinstall.js';
 import ncsender from './ncsender.js';
 import { updateRouter } from './update.js';
+import { installFusionScript } from './fusion.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -54,6 +55,12 @@ app.get('/api/ai/status', async (_req, res) => {
 });
 
 app.get('/api/version', (_req, res) => res.json({ version: pkgVersion }));
+
+// Adds the machine export script to Fusion.
+app.post('/api/fusion/install', (_req, res) => {
+  try { const r = installFusionScript(root); res.status(r.status).json(r.body); }
+  catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
 
 // Test-only: lets UI tests simulate the user finishing an install. Not registered in normal runs.
 if (process.env.DATUM_PRETEND_MISSING) {

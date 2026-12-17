@@ -12,7 +12,7 @@ import { cleanProject, cleanTool, cleanName, cleanFeeds } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial } from './strategylab.js';
 import { stockReplay } from './replay.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
-import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machinePhotoPrompt, planPrompt, chatPrompt, fixPrompt } from './ai.js';
+import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machinePhotoPrompt, machineWizardPrompt, planPrompt, chatPrompt, fixPrompt } from './ai.js';
 import { buildHeightmap, sample, NEG } from './cam/field.js';
 import { icon } from './icons.js';
 import * as store from './store.js';
@@ -20,6 +20,8 @@ import * as nc from './ncsender.js';
 import { smartOrder, findThinWalls, toolChanges } from './order.js';
 import { initUpdater } from './updater.js';
 import { buildMachine, normalizeSpec, specFromNumbers, envelopeOf, gantryClearanceIssue } from './machinemodel.js';
+import { buildCadRig, machineNumbers, validCadConfig } from './machinecad.js';
+import { openWizard, isWizardFile } from './machinewizard.js';
 import { leftoverReport } from './cam/leftover.js';
 import * as postMod from './post.js';
 import { TEMPLATE_FORMAT, findMatchingTool, resetPartParams, makeTemplate, validateTemplate } from './templates.js';
@@ -59,6 +61,8 @@ const state = {
 };
 let machineRaw = null;   // THREE.Object3D as imported
 let machineStats = null; // bbox stats in display frame
+let machineCad = null;   // shapes and part tree of a machine added with the wizard (machinecad.js)
+let wizard = null;       // the open Add Machine wizard
 
 const viewer = new Viewer($('#viewport'));
 const markers = new THREE.Group(); viewer.setupGroup.add(markers);
@@ -223,9 +227,10 @@ async function restore() {
     if (g && Array.isArray(g.tools)) { g.tools = g.tools.map(t => cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid())).filter(Boolean); if (!g.tools.length) delete g.tools; }
     if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) } }
       : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
-    const mf = await store.get('machineFile');
+    if (state.machine.cad) machineCad = await store.get('machineCad') || null;
+    const mf = useCadModel() ? null : await store.get('machineFile');
     if (mf) await loadMachineFile(new File([mf.blob], mf.name), { keepSettings: true, silent: true });
-    else if (useSimpleModel()) buildMachineObject();
+    else if (useSimpleModel() || useCadModel()) buildMachineObject();
     let p = JSON.parse(localStorage.getItem('datum.projects') || 'null');
     if (!p || !p.list?.length) {
       const id = uid();
@@ -1019,6 +1024,15 @@ function renderViewToggles() {
   const v = $('#viewToggles');
   v.innerHTML = ['machine', 'part', 'stock', 'paths'].map(k => `<button data-k="${k}" class="${state.view[k] ? '' : 'off'}">${icon(state.view[k] ? 'eye' : 'eyeOff', 14)}${k[0].toUpperCase() + k.slice(1)}</button>`).join('');
   v.querySelectorAll('button').forEach(b => b.onclick = () => toggleView(b.dataset.k));
+  if (!useCadModel()) return;
+  for (const [id, look] of Object.entries(state.machine.cad.look)) { // on/off buttons for machine parts (Panels, Table…)
+    const n = look.button && machineCad.nodes.find(x => x.id === id); if (!n) continue;
+    const off = !!state.view.machineHidden?.[id], b = document.createElement('button');
+    b.className = 'machine-part' + (off ? ' off' : ''); b.title = `Show / hide ${n.name} (part of your machine)`;
+    b.innerHTML = icon(off ? 'eyeOff' : 'eye', 14) + esc(n.name);
+    b.onclick = () => { state.view.machineHidden = { ...state.view.machineHidden, [id]: !off }; viewer.machineRig?.refresh?.(state.machine.cad, state.view.machineHidden); renderViewToggles(); persistSoon(); };
+    v.appendChild(b);
+  }
 }
 function toggleView(k) { state.view[k] = !state.view[k]; refreshScene(); renderTree(); persistSoon(); }
 
@@ -1420,9 +1434,10 @@ function updateTotals() {
   if (tr.below) el.innerHTML += ` <span class="warn-txt">· cuts ${tr.below.toFixed(1)} mm below the stock</span>`;
   if (gcHtml) el.innerHTML += '<br>' + gcHtml;
 }
-// Highest point of stock/clamps in machine coords vs. the bottom of the gantry beam (simple model only).
+// Highest point of stock/clamps in machine coords vs. the bottom of the gantry beam (simple or CAD machine).
 function clearanceIssue() {
-  const spec = state.machine.simpleModel, sb = stockBox();
+  const cad = useCadModel() ? state.machine.cad : null, space = cad && machineNumbers(cad).clearance;
+  const spec = cad ? (space == null ? null : { bed: { z: state.machine.tableZ }, clearance: cad.beamZ - state.machine.tableZ }) : state.machine.simpleModel, sb = stockBox();
   if (!spec || !sb) return null;
   let top = sb.zmax;
   for (const f of fixtureBoxes()) top = Math.max(top, f.ztop);
@@ -1494,10 +1509,13 @@ function startSim(only, trial = false) {
   };
   sim.raf = requestAnimationFrame(tick);
 }
-// Tool tip in setup coords -> tool + (if there is a simple machine model) the moving machine axes.
+// Tool tip in setup coords -> tool + (if there is a simple or CAD machine) the moving machine axes.
 function simMove(p) {
   viewer.moveTool(p[0], p[1], p[2]);
-  if (useSimpleModel()) { const o = machineOffset(); viewer.poseMachine(p[0] - o.x, p[1] - o.y, p[2] - o.z); }
+  if (useSimpleModel() || useCadModel()) {
+    const o = machineOffset(), tool = useCadModel() && sim?.tl.entries[sim.ei]?.tool;
+    viewer.poseMachine(p[0] - o.x, p[1] - o.y, p[2] - o.z, tool ? holderGeom(tool).stickout : undefined);
+  }
 }
 function advanceSim(t) {
   const { tl, ss } = sim;
@@ -1682,10 +1700,12 @@ async function loadMachineFile(file, { keepSettings = false, silent = false } = 
   } catch (e) { toast(`Could not load machine model: ${e.message}`, 'err'); console.error(e); }
   busy(null);
 }
+const useCadModel = () => !!machineCad && state.machine.modelSource === 'cad' && validCadConfig(state.machine.cad) && state.machine.cad.key === machineCad.key;
 const useSimpleModel = () => !!state.machine.simpleModel && (state.machine.modelSource === 'simple' || !state.machine.modelName);
 // Shows either the simple moving machine or the loaded 3D model file (static).
 function showMachineObject(outer) {
-  if (useSimpleModel()) viewer.setMachineRig(buildMachine(THREE, state.machine.simpleModel));
+  if (useCadModel()) viewer.setMachineRig(buildCadRig(THREE, machineCad, state.machine.cad, state.view.machineHidden || {}));
+  else if (useSimpleModel()) viewer.setMachineRig(buildMachine(THREE, state.machine.simpleModel));
   else viewer.setMachine(outer);
 }
 function buildMachineObject() {
@@ -1730,6 +1750,37 @@ function horizontalSurfaces(obj) {
     .map(s => ({ z: s.z, area_mm2: Math.round(s.area), x: [Math.round(s.xmin), Math.round(s.xmax)], y: [Math.round(s.ymin), Math.round(s.ymax)] }));
 }
 
+// ---- Add Machine wizard (machinewizard.js): import a CAD machine with its part tree, motion and limits
+function openMachineWizard(file = null) {
+  if (planInProgress || TaskPanel.current) return toast('Wait for the current task to finish', 'warn');
+  wizard?.close(); closeModal(); closeMenus(); stopSim(); stopPick(); if (movePartOn) setMovePart(false);
+  const m = state.machine;
+  wizard = openWizard({
+    icon, esc, toast, viewer, controllers: POSTS, limits: m.limits, name: useCadModel() ? m.name : '', aiName,
+    buildRig: (data, cfg, hidden) => buildCadRig(THREE, data, cfg, hidden),
+    onOpen: () => { viewer.setupGroup.visible = viewer.grid.visible = false; viewer.setMachineVisible(true); viewer.setEnvelope(null); },
+    onClose: () => { wizard = null; viewer.setupGroup.visible = viewer.grid.visible = true; buildMachineObject(); refreshScene(); state.part ? viewer.fit(new THREE.Vector3(1, -1.2, 0.9)) : viewer.fitMachine(); },
+    pickFile: (accept, fn) => { const fi = $('#fileInput'); fi.accept = accept; fi.value = ''; fi.onchange = () => fi.files[0] && fn(fi.files[0]); fi.click(); },
+    otherFile: async f => { m.modelSource = 'file'; await loadMachineFile(f); persist(); renderTree(); renderProps(); openMachineDialog(); viewer.fitMachine(); },
+    ask: async ({ signal, onStatus, ...q }) => (await streamAI({
+      provider: state.provider, model: state.models[state.provider] || undefined, prompt: machineWizardPrompt(q), signal,
+      onEvent: ev => { if (ev.type === 'status') onStatus(ev.text); else if (ev.type === 'usage') renderUsage(ev.usage); },
+    })).json,
+    save: async ({ data, cfg, hidden, limits, name }) => {
+      await store.put('machineCad', data); // first: the settings below are no use without the shapes
+      await store.del('machineFile');
+      const n = machineNumbers(cfg);
+      machineCad = data; machineRaw = null;
+      Object.assign(m, { cad: cfg, modelSource: 'cad', modelName: cfg.file, name: name || m.name, units: 'mm', upAxis: 'Z', envelope: n.envelope, tableZ: n.tableZ, ai: null, limits: { ...m.limits, ...limits } });
+      state.post.post = m.limits.controller;
+      state.view.machineHidden = hidden; state.view.machine = true;
+      state.placement = null; for (const su of state.setups) su.placement = null; // centre the stock on the new bed
+      for (const op of state.ops) if (op.moves) op.status = 'pending';
+      persist(); renderTree(); renderProps();
+    },
+  }, { file, current: useCadModel() && !file ? { data: machineCad, cfg: m.cad, hidden: state.view.machineHidden || {} } : null });
+}
+
 function openMachineDialog() {
   const m = state.machine, l = m.limits;
   const fieldsHtml = (rows) => rows.map(([k, label, unit, val]) => `<label>${label}</label><div class="unit"><input data-k="${k}" value="${esc(val)}" />${unit ? `<span>${unit}</span>` : ''}</div>`).join('');
@@ -1740,6 +1791,9 @@ function openMachineDialog() {
   const dlg = modal({
     title: 'Machine setup', iconName: 'machine',
     body: `<div class="cols"><div>
+      <div class="ai-card"><b>${icon('machine', 15)} ${useCadModel() ? 'Your machine: ' + esc(m.cad.file) : 'Have your machine in CAD?'}</b>
+        <p>${useCadModel() ? 'Change how parts look, what moves, the travel or the bed.' : 'Add it from Fusion or a STEP file. It keeps your part names, stands itself upright and moves in the simulation.'}</p>
+        <div style="display:flex;gap:8px;margin-top:8px"><button class="primary" id="mWizard">${icon('machine', 15)}${useCadModel() ? 'Edit my machine' : 'Add my machine'}</button>${useCadModel() ? `<button id="mCadRemove">${icon('trash', 15)}Remove</button>` : ''}</div></div>
       <div class="ai-card"><b>${icon('ai', 15)} Tell Datum CAM what your machine is</b>
         <textarea id="mDesc" rows="3" style="width:100%;margin:8px 0" placeholder="e.g. my machine is a PrintNC with 330x330mm and 150mm Z and I use grblHAL">${esc(m.description || '')}</textarea>
         <button class="primary" id="mDescribe">${icon('spark', 15)}Set up my machine</button>
@@ -1756,7 +1810,7 @@ function openMachineDialog() {
         ${m.simpleModel && m.modelName ? `<div class="fields" style="margin-top:6px"><label>Show</label><select id="mSource"><option value="simple" ${m.modelSource !== 'file' ? 'selected' : ''}>Simple model</option><option value="file" ${m.modelSource === 'file' ? 'selected' : ''}>Loaded 3D model</option></select></div>` : ''}
       </div>
       <h5>OPTIONAL: 3D MODEL OF YOUR MACHINE</h5>
-      <div class="drop-zone" id="mDrop">${icon('upload', 22)}<div style="margin-top:4px"><b>${m.modelName ? esc(m.modelName) : 'Drop a machine model here (optional)'}</b></div><small>STL · STEP · OBJ · GLB · 3MF · IGES</small></div>
+      <div class="drop-zone" id="mDrop">${icon('upload', 22)}<div style="margin-top:4px"><b>${m.modelName ? esc(m.modelName) : 'Drop a machine model here (optional)'}</b></div> <small>STL · STEP · OBJ · GLB · 3MF · IGES</small></div>
       <div class="fields" style="margin-top:10px">
         <label>Model units</label><select id="mUnits">${Object.keys(UNIT_SCALE).map(u => `<option ${u === m.units ? 'selected' : ''}>${u}</option>`).join('')}</select>
         <label>Model up axis</label><select id="mUp"><option ${m.upAxis === 'Z' ? 'selected' : ''}>Z</option><option ${m.upAxis === 'Y' ? 'selected' : ''}>Y</option></select>
@@ -1773,7 +1827,14 @@ function openMachineDialog() {
     foot: `<button id="mFit">${icon('fit', 15)}View machine</button><button id="mFromMachine" title="Read the limits and travel straight from your controller through ncSender">${icon('machine', 15)}Get settings from machine</button><span style="flex:1"></span><button id="mCancel">Cancel</button><button class="primary" id="mSave">Save machine</button>`,
   });
   const drop = dlg.querySelector('#mDrop');
-  const pickFile = async f => { readForm(); await loadMachineFile(f, { keepSettings: !!m.ai || !!m.simpleModel }); if (m.simpleModel) m.modelSource = 'file'; buildMachineObject(); refreshScene(); persist(); closeModal(); openMachineDialog(); viewer.fitMachine(); };
+  dlg.querySelector('#mWizard').onclick = () => { readForm(); openMachineWizard(); };
+  const cadRemove = dlg.querySelector('#mCadRemove');
+  if (cadRemove) cadRemove.onclick = async () => {
+    if (!(await confirmDialog('Remove this machine model?', 'Your travel and cutting limits stay as they are. To get the model back, import the file again.', 'Remove'))) return;
+    machineCad = null; delete m.cad; m.modelName = null; m.modelSource = m.simpleModel ? 'simple' : undefined;
+    await store.del('machineCad'); buildMachineObject(); refreshScene(); persist(); renderProps(); openMachineDialog();
+  };
+  const pickFile = async f => { readForm(); if (isWizardFile(f.name)) return openMachineWizard(f); if (useCadModel()) m.modelSource = 'file'; await loadMachineFile(f, { keepSettings: !!m.ai || !!m.simpleModel }); if (m.simpleModel) m.modelSource = 'file'; buildMachineObject(); refreshScene(); persist(); closeModal(); openMachineDialog(); viewer.fitMachine(); };
   drop.onclick = () => { const fi = $('#fileInput'); fi.accept = ACCEPT; fi.value = ''; fi.onchange = () => fi.files[0] && pickFile(fi.files[0]); fi.click(); };
   drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
   drop.ondragleave = () => drop.classList.remove('over');
@@ -1887,16 +1948,25 @@ function openMachineDialog() {
     closeModal();
     const panel = new TaskPanel('Datum CAM is reading your machine model');
     try {
-      panel.phase('Rendering 4 views of the machine', { from: 0, to: 0.05, expectedMs: 800 });
-      const prevView = { ...state.view };
-      state.view = { machine: true, part: false, stock: false, paths: false }; refreshScene();
-      viewer.setEnvelope(null, null, false);
-      const shots = viewer.screenshots(['iso', 'front', 'right', 'top'], viewer.machineGroup);
-      state.view = prevView; refreshScene();
-      panel.status(`Measured ${machineStats.surfaces?.length || 0} flat surfaces (bed, rails…)`);
-      const r = await runAI(panel, { kind: 'machine', images: shots, label: `${aiName()} is reading your machine`, prompt: machinePrompt({ stats: machineStats, units: m.units, upAxis: m.upAxis, notes: m.description }) });
-      const j = r.json;
-      if (!j) throw new Error('The AI did not return machine settings. Try again.');
+      let j;
+      for (let pass = 0; ; pass++) { // if the model came in on its side or at the wrong scale, put it right and read it once more
+        panel.phase('Rendering 4 views of the machine', { from: 0, to: 0.05, expectedMs: 800 });
+        const prevView = { ...state.view };
+        state.view = { machine: true, part: false, stock: false, paths: false }; refreshScene();
+        viewer.setEnvelope(null, null, false);
+        const shots = viewer.screenshots(['iso', 'front', 'right', 'top'], viewer.machineGroup);
+        state.view = prevView; refreshScene();
+        panel.status(`Measured ${machineStats.surfaces?.length || 0} flat surfaces (bed, rails…)`);
+        const r = await runAI(panel, { kind: 'machine', images: shots, label: `${aiName()} is reading your machine`, prompt: machinePrompt({ stats: machineStats, units: m.units, upAxis: m.upAxis, notes: m.description }) });
+        j = r.json;
+        if (!j) throw new Error('The AI did not return machine settings. Try again.');
+        const up = j.upAxisLooksWrong, unit = j.scaleLooksWrong && UNIT_SCALE[j.suggestedUnits] && j.suggestedUnits !== m.units ? j.suggestedUnits : null;
+        if (pass || !(up || unit)) break;
+        if (up) m.upAxis = m.upAxis === 'Y' ? 'Z' : 'Y';
+        if (unit) m.units = unit;
+        buildMachineObject(); refreshScene();
+        panel.status(`${up ? 'The model was on its side: turned it upright. ' : ''}${unit ? `Changed the units to ${unit}. ` : ''}Reading it again`);
+      }
       if (j.workEnvelope?.min && j.workEnvelope?.max) m.envelope = { min: j.workEnvelope.min.map(Number), max: j.workEnvelope.max.map(Number) };
       if (j.tableTopZ != null) m.tableZ = Number(j.tableTopZ);
       if (j.machineName) m.name = j.machineName;
@@ -2793,6 +2863,8 @@ vw.addEventListener('dragover', e => e.preventDefault());
 vw.addEventListener('drop', e => {
   e.preventDefault(); const f = e.dataTransfer.files[0];
   if (f && (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name))) return toast('Open Machine settings to use a picture of your machine');
+  if (f && (/\.datummachine$/i.test(f.name) || (wizard && isWizardFile(f.name)))) return openMachineWizard(f);
+  if (wizard) return toast('Finish or close Add my machine first', 'warn');
   if (f) loadPartFile(f);
 });
 
@@ -3962,7 +4034,7 @@ async function restoreEdit(direction) {
     (direction === 'undo' ? h.future : h.past).push(h.current);
     localStorage.setItem('datum.project.' + id, data);
     state.tools = tools; state.machine = machine;
-    if (useSimpleModel()) buildMachineObject();
+    buildMachineObject();
     runtime.delete(id); projects.active = null; // reload the project from the restored save
     await switchProject(id);
     toast({ undo: 'Undone', redo: 'Redone', recover: 'Recovered the previous autosave' }[direction], 'ok');
@@ -3972,7 +4044,7 @@ async function restoreEdit(direction) {
 // ---- search (Ctrl+K): commands, operations in this job, and operation types to add
 function openSearch() {
   const commands = [
-    ['Import part', importPart], ['Machine setup', openMachineDialog], ['Tool library', openToolDialog],
+    ['Import part', importPart], ['Machine setup', openMachineDialog], ['Add my machine', () => openMachineWizard()], ['Tool library', openToolDialog],
     ['AI toolpaths', () => openPlanDialog()], ['Compare AI plans', () => openPlanDialog(true)],
     ['Optimize toolpaths', () => compareExisting()], ['Test AI repairs', () => compareExisting(true)],
     ['Job review', reviewJob], ['Generate all toolpaths', () => generateAll()], ['Simulate all', () => startSim()],

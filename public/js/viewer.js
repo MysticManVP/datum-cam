@@ -239,15 +239,16 @@ export class Viewer {
     this.machineRig = null;
     if (object) this.machineContent.add(object);
   }
-  // Simple blocky machine with moving axes (see machinemodel.js). Tool tip coords are MACHINE coords.
+  // Machine with moving axes: the simple blocky one (machinemodel.js) or the user's CAD machine (machinecad.js). Tool tip coords are MACHINE coords.
   setMachineRig(rig) {
     this.setMachine(rig ? rig.root : null);
     this.machineRig = rig || null;
     this.parkMachine();
   }
-  poseMachine(x, y, z) { if (this.machineRig) applyPose(this.machineRig, x, y, z); }
+  poseMachine(x, y, z, stickout) { const r = this.machineRig; if (r?.cad) r.pose(x, y, z, stickout); else if (r) applyPose(r, x, y, z); }
   parkMachine() {
     const r = this.machineRig; if (!r) return;
+    if (r.cad) return r.park();
     const e = envelopeOf(r.spec);
     applyPose(r, e.min[0], e.min[1], e.max[2]);
   }

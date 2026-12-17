@@ -106,7 +106,9 @@ The server listens on `127.0.0.1` only and rejects requests from other websites 
 
 1. **Machine.** Ribbon → *Machine*. Describe your machine and click **Set up my machine**. The AI fills in the travel, the controller and safe cutting limits.
    - *From a picture:* drop or paste a picture of your machine (a rough CAD screenshot is fine) and enter the X/Y/Z travel and the gantry clearance. The AI builds a simple machine model that moves with the tool in the simulation and warns you if the part won't fit under the gantry.
-   - *From a 3D model:* drop in STL, STEP, OBJ, GLB, 3MF or IGES. The AI reads the work envelope and table height from four rendered views and the measured flat surfaces.
+   - *From your CAD model:* click **Add my machine** and drop in a STEP file or a Fusion export. The wizard stands the machine upright, keeps your part tree, works out what moves on X, Y and Z, and measures the travel, bed height and space under the gantry. Set how parts look and give groups such as *Panels* an on/off button, by hand or by telling the AI. Your machine then moves with the tool in the simulation.
+   - *Exact limits from Fusion:* the wizard can add the **DatumCAMExport** script to Fusion. Run it from *Utilities → Add-Ins → Scripts and Add-Ins* to save your machine with its sliding joints and their limits. It only reads your design.
+   - *From a mesh:* STL, OBJ, GLB, 3MF and IGES are shown as one model that doesn't move. The AI reads the work envelope and table height from four rendered views and the measured flat surfaces.
 2. **Cutting limits.** Set maximum feeds (XY and Z), rapid rate, spindle RPM range, depth and width of cut, full-width slotting depth and maximum tool diameter. **Every toolpath is clamped to these limits**, and each clamp is shown as a warning on the operation.
 3. **Part.** Import a part (STL, STEP, OBJ, …) or click *Try the demo part*, then set the stock, material and work origin (G54). Feature recognition finds holes (measured exactly from the model, with tap-drill holes marked by their thread, e.g. 4.2 mm → M5×0.8), flat levels, enclosed pockets and steep or freeform areas.
 4. **AI toolpaths.** The AI receives the renders, feature analysis, tool library and machine limits, and returns an ordered operation list with tools, parameters, feeds and reasoning. You see live progress and can cancel at any time. Operations that fail are sent back to the AI to fix automatically.
@@ -197,6 +199,7 @@ The engine runs in a Web Worker. Footprints are padded by the grid's positional 
 npm test              # engine, post-processor, linking, gouge, Strategy Lab and updater tests
 npm run test:desktop  # the job tools in a hidden app window, with faked AI answers
 npm run test:stress   # every strategy on a harder test part, checked for gouges and bad moves
+npx electron test/machine-walkthrough.mjs --file=machine.step   # a CAD machine through the Add Machine wizard
 npx electron test/walkthrough.mjs --ai   # full job on the test part with a real AI plan, with screenshots
 ```
 
@@ -206,6 +209,7 @@ npx electron test/walkthrough.mjs --ai   # full job on the test part with a real
 | [`public/js/cam/`](public/js/cam/) | Toolpath engine: `field.js` geometry kernel, `strategies.js`, `link.js`, `features.js`, `worker.js` |
 | [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation, job tools |
 | [`public/js/strategylab.js`](public/js/strategylab.js), [`replay.js`](public/js/replay.js), [`checks.js`](public/js/checks.js) | Strategy Lab, GPU replay, safety checks |
+| [`public/js/machinecad.js`](public/js/machinecad.js), [`machinewizard.js`](public/js/machinewizard.js), [`fusion/`](fusion/) | CAD machines: part tree, motion and travel; the Add Machine wizard; the Fusion export script |
 | [`public/js/post.js`](public/js/post.js) | G-code post processors |
 | [`electron/`](electron/) | Desktop app shell |
 | [`release-notes/`](release-notes/) | Notes for each release |
