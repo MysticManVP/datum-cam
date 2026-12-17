@@ -14,18 +14,19 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Datum CAM showing a 2D Adaptive toolpath on the demo part, with the operation browser on the left and tool, feeds and toolpath statistics on the right" width="900">
+  <img src="docs/screenshot.png" alt="Datum CAM simulating a job on a real CNC router imported from Fusion: the gantry and spindle follow the tool over the part, with the operations on the left and the tool, feeds and toolpath statistics on the right" width="900">
 </p>
 
 ---
 
 ## Highlights
 
+- **Cut on your own machine, on screen.** Bring in your CNC from Fusion or a STEP file. It stands itself upright, keeps your part tree, and its gantry and spindle follow the tool in the simulation.
 - **Describe your machine, get safe limits.** Type "PrintNC 330×330 mm, 150 mm Z, grblHAL" or drop in a photo or 3D model, and the AI sets up travel, controller and cutting limits.
 - **AI toolpath planning.** The AI looks at renders and a feature analysis of your part, then proposes an ordered list of operations with tools, feeds and its reasoning.
 - **A real engine underneath.** Every path is computed by a deterministic geometry engine and clamped to your machine's limits. Every clamp is reported.
 - **Everything stays editable.** Operations have Tool, Geometry, Heights, Passes and Linking tabs, and edits regenerate the path live.
-- **Simulate before you cut.** Material-removal simulation with gouge, clamp and holder-collision checks.
+- **Simulate before you cut.** Material-removal simulation with gouge, clamp and holder-collision checks, plus a warning when a part is too tall for the gantry.
 - **No API costs.** The AI runs through the Claude Code, Codex and Antigravity CLIs using the subscriptions you already have.
 
 ## Contents
@@ -106,9 +107,8 @@ The server listens on `127.0.0.1` only and rejects requests from other websites 
 
 1. **Machine.** Ribbon → *Machine*. Describe your machine and click **Set up my machine**. The AI fills in the travel, the controller and safe cutting limits.
    - *From a picture:* drop or paste a picture of your machine (a rough CAD screenshot is fine) and enter the X/Y/Z travel and the gantry clearance. The AI builds a simple machine model that moves with the tool in the simulation and warns you if the part won't fit under the gantry.
-   - *From your CAD model:* click **Add my machine** and drop in a STEP file or a Fusion export. The wizard stands the machine upright, keeps your part tree, works out what moves on X, Y and Z, and measures the travel, bed height and space under the gantry. Set how parts look and give groups such as *Panels* an on/off button, by hand or by telling the AI. Your machine then moves with the tool in the simulation.
-   - *Exact limits from Fusion:* the wizard can add the **DatumCAMExport** script to Fusion. Run it from *Utilities → Add-Ins → Scripts and Add-Ins* to save your machine with its sliding joints and their limits. It only reads your design.
-   - *From a mesh:* STL, OBJ, GLB, 3MF and IGES are shown as one model that doesn't move. The AI reads the work envelope and table height from four rendered views and the measured flat surfaces.
+   - *From your CAD model:* click **Add my machine** and drop in a Fusion export or a STEP file. Your real machine then moves with the tool in the simulation. See [Your own machine](#your-own-machine).
+   - *From a mesh:* STL, OBJ, GLB, 3MF and IGES models are shown without motion. The AI reads the work envelope and table height from four views, and corrects a model that comes in on its side or at the wrong scale.
 2. **Cutting limits.** Set maximum feeds (XY and Z), rapid rate, spindle RPM range, depth and width of cut, full-width slotting depth and maximum tool diameter. **Every toolpath is clamped to these limits**, and each clamp is shown as a warning on the operation.
 3. **Part.** Import a part (STL, STEP, OBJ, …) or click *Try the demo part*, then set the stock, material and work origin (G54). Feature recognition finds holes (measured exactly from the model, with tap-drill holes marked by their thread, e.g. 4.2 mm → M5×0.8), flat levels, enclosed pockets and steep or freeform areas.
 4. **AI toolpaths.** The AI receives the renders, feature analysis, tool library and machine limits, and returns an ordered operation list with tools, parameters, feeds and reasoning. You see live progress and can cancel at any time. Operations that fail are sent back to the AI to fix automatically.
@@ -119,6 +119,32 @@ The server listens on `127.0.0.1` only and rejects requests from other websites 
 **Projects** are tabs across the top, each with its own part, stock and toolpaths. The machine and tool library are shared. At the top right you can switch between Claude, ChatGPT and Gemini and pick a model. For Claude and ChatGPT you can also see how much of your 5-hour and weekly subscription limits you have used (Antigravity does not report usage).
 
 ## Features
+
+### Your own machine
+
+<p align="center">
+  <img src="docs/add-my-machine.png" alt="The Add my machine wizard: the part tree from the CAD file with opacity and on/off buttons, an AI chat, and the machine with see-through enclosure panels" width="800">
+</p>
+
+Open **Machine → Add my machine** and drop in a STEP file or a Fusion export. The wizard goes through five steps:
+
+1. **Import.** The machine is turned upright and put in position for you. Big STEP files load in the background and are remembered for next time.
+2. **Parts.** Your full CAD part tree. Show, hide or fade any part, and give groups such as *Panels* or *Table* an on/off button in the main view.
+3. **Motion.** The app works out what moves on X, Y and Z. Drag the sliders to check it. Moving gantries and moving tables are both supported.
+4. **Bed and limits.** Bed height and the space under the gantry are measured from the model. Add your spoilboard thickness, controller, spindle speeds and feeds.
+5. **Check.** Everything that still needs confirming is listed before you save.
+
+You can do any of it by telling the AI, for example *"make the panels 30% and give them an on/off button"* or *"the spoilboard is 18 mm and it runs grblHAL"*.
+
+**Where the travel comes from:**
+
+| File | Travel |
+|---|---|
+| Fusion export (`.datummachine`) | Exact, from the limits on your sliding joints |
+| STEP | Measured from the linear rails and bearing blocks, for you to check |
+| STL, OBJ, GLB, 3MF, IGES | Estimated by the AI from pictures. The model doesn't move |
+
+**Exporting from Fusion:** in the wizard, click **Add the script to Fusion**. Then in Fusion go to *Utilities → Add-Ins → Scripts and Add-Ins*, pick **DatumCAMExport** and click **Run**. The script only reads your design and never changes it.
 
 ### Job tools
 
