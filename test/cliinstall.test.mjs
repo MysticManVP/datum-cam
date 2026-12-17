@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 process.env.DATUM_PRETEND_MISSING = 'claude,codex,gemini';
 process.env.DATUM_FAKE_CLI_INSTALL = '1';
-const { mergePath, refreshPathFromRegistryAsync, parseGeminiEvent, parseAgyModels } = await import('../server/ai.js');
+const { mergePath, refreshPathFromRegistryAsync, parseGeminiEvent, parseAgyModels, parseAgyUsage } = await import('../server/ai.js');
 const { startServer } = await import('../server/index.js');
 
 // mergePath
@@ -45,8 +45,12 @@ assert.deepEqual(await (await post('/signin', { provider: 'gemini' })).json(), {
 assert.deepEqual(await (await post('/_pretend-installed', { provider: 'gemini' })).json(), { ok: true });
 st = await get('/status');
 assert.deepEqual(st.gemini, { installed: true, version: 'fake' });
-const u = await get('/usage?provider=gemini');
-assert.equal(u.unsupported, true);
+// Gemini usage: what `agy usage` prints is what is LEFT; the bars show what is used
+const usageText = 'Gemini Models\tWeekly Limit Remaining\t85%\t2026-12-24T07:30:09Z\r\nGemini Models\tFive Hour Limit Remaining\t99.4%\t2026-12-17T12:30:09Z\r\n';
+assert.deepEqual(parseAgyUsage(usageText), { session: { percent: 1, resetsAt: Date.parse('2026-12-17T12:30:09Z') }, week: { percent: 15, resetsAt: Date.parse('2026-12-24T07:30:09Z') } });
+assert.deepEqual(parseAgyUsage(usageText + 'Other Models\tWeekly Limit Remaining\t10%\t'), parseAgyUsage(usageText), 'other model groups do not count');
+assert.deepEqual(parseAgyUsage('Gemini Models Five Hour Limit Remaining 0%'), { session: { percent: 100, resetsAt: null }, week: null }, 'fully used, no reset time');
+for (const bad of ['', null, 'Please log in', 'Weekly Limit Remaining 250%']) assert.deepEqual(parseAgyUsage(bad), { session: null, week: null });
 assert.deepEqual((await get('/models')).gemini[0].id, '');
 
 console.log('cliinstall tests passed');

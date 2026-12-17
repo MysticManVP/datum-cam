@@ -116,7 +116,7 @@ The server listens on `127.0.0.1` only and rejects requests from other websites 
 6. **Simulate.** Material-removal simulation with a timeline. Gouges are highlighted in red, and the status bar checks cycle time and machine envelope.
 7. **Post.** GRBL, grblHAL/FluidNC, LinuxCNC, Mach3/4, UCCNC, Fanuc, Haas or Marlin, in mm or inch.
 
-**Projects** are tabs across the top, each with its own part, stock and toolpaths. The machine and tool library are shared. At the top right you can switch between Claude, ChatGPT and Gemini and pick a model. For Claude and ChatGPT you can also see how much of your 5-hour and weekly subscription limits you have used (Antigravity does not report usage).
+**Projects** are tabs across the top, each with its own part, stock and toolpaths. The machine and tool library are shared. At the top right you can switch between Claude, ChatGPT and Gemini and pick a model. You can also see how much of your 5-hour and weekly limits you have used with each one.
 
 ## Features
 

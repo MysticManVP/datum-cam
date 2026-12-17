@@ -434,9 +434,36 @@ export function extractJson(text) {
 }
 
 // ---------------------------------------------------------------- subscription usage
-// Claude reports usage inside every streamed request; Codex answers a direct query.
-export const usageCache = { claude: null, codex: null };
-// Gemini (agy) has no usage meter we can read from here.
+// Claude reports usage inside every streamed request; Codex and Antigravity answer a direct query.
+export const usageCache = { claude: null, codex: null, gemini: null };
+
+// Pure: `agy usage` prints what is left, one limit per line: "Gemini Models<TAB>Weekly Limit Remaining<TAB>85%<TAB>2026-12-24T07:30:09Z".
+// Antigravity can have other model groups too: the Gemini lines win, and the fullest limit counts.
+export function parseAgyUsage(text) {
+  const rows = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /(Five Hour|Weekly) Limit Remaining\s+(\d+(?:\.\d+)?)%\s*(\S*)/i.exec(line);
+    if (!m || Number(m[2]) > 100) continue;
+    const at = Date.parse(m[3]);
+    rows.push({ key: /weekly/i.test(m[1]) ? 'week' : 'session', gemini: /gemini/i.test(line.slice(0, m.index)), percent: Math.round(100 - Number(m[2])), resetsAt: Number.isFinite(at) ? at : null });
+  }
+  const own = rows.some(r => r.gemini) ? rows.filter(r => r.gemini) : rows;
+  const pick = key => own.filter(r => r.key === key).sort((a, b) => b.percent - a.percent).map(({ percent, resetsAt }) => ({ percent, resetsAt }))[0] || null;
+  return { session: pick('session'), week: pick('week') };
+}
+
+async function geminiUsage() {
+  const cmd = await findWithRefresh(findGemini);
+  if (!cmd) throw new Error('Antigravity CLI (agy) not installed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'datum-usage-'));
+  try {
+    const { out } = await run(cmd, ['usage'], { cwd: dir, timeoutMs: 20000 }); // reads the meters only: no AI request
+    const u = parseAgyUsage(out);
+    if (!u.session && !u.week) throw new Error('Antigravity did not report any usage. Update it, or sign in again');
+    return usageCache.gemini = { ...u, at: Date.now() };
+  } catch (e) { throw GEMINI_AUTH_RE.test(e.message) ? new Error(GEMINI_SIGNIN_MSG) : e; }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
 
 function noteClaudeUsage(info) {
   const w = info?.unifiedWindows || {};
@@ -486,7 +513,7 @@ async function codexUsage() {
 }
 
 export async function usage(provider, refresh = false) {
-  if (provider === 'gemini') return { unsupported: true, message: "Usage isn't available for Gemini" };
+  if (provider === 'gemini') return geminiUsage();
   if (provider === 'codex') return codexUsage();
   if (!refresh && usageCache.claude) return usageCache.claude;
   return claudeUsage();

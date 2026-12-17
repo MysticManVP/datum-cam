@@ -2126,7 +2126,7 @@ async function runAI(panel, { kind, prompt, images = [], label }) {
       onEvent: ev => { if (ev.type === 'status') panel.status(ev.text, 'ai'); else if (ev.type === 'progress') panel.chars(ev.chars); else if (ev.type === 'usage') renderUsage(ev.usage); },
     });
     recordMs(kind, Date.now() - t0);
-    if (state.provider === 'codex') refreshUsage();  // Claude's meter refreshes on its own timer; Gemini has none
+    if (state.provider !== 'claude') refreshUsage(); // Claude reports its usage with every answer
     return r;
   } catch (e) {
     if (e.name === 'AbortError' || panel.cancelled) throw Object.assign(new Error('Cancelled'), { cancelled: true });
@@ -2798,11 +2798,10 @@ async function loadModels() {
 }
 
 // Usage meters for the selected subscription (5-hour window + weekly).
-let usageT = null;
+let usageT = null, usageShown = null; // whose usage the bars show
+const lastUsage = {}; // latest reading per AI, shown straight away when switching back
 function renderUsage(u) {
   const el = $('#usage');
-  if (u?.unsupported) { el.innerHTML = ''; el.title = ''; el.style.display = 'none'; return; }
-  el.style.display = '';
   if (!u || u.error) { el.innerHTML = `<span class="u-empty" title="${esc(u?.error || '')}">Usage —</span>`; return; }
   const when = t => t ? new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '?';
   const meter = (label, w) => {
@@ -2817,12 +2816,15 @@ function renderUsage(u) {
 async function refreshUsage(force = false) {
   clearTimeout(usageT);
   const p = state.provider;
-  if (p === 'gemini') { renderUsage({ unsupported: true }); return; }
+  if (usageShown !== p) { usageShown = p; renderUsage(lastUsage[p]); } // never leave another AI's numbers up while this one answers
   try {
     const r = await fetch(`/api/ai/usage?provider=${p}${force ? '&refresh=1' : ''}`);
     const u = await r.json();
-    if (p === state.provider) renderUsage(u?.unsupported ? u : r.ok ? u : { error: u.error });
-  } catch (e) { renderUsage({ error: e.message }); }
+    if (r.ok) lastUsage[p] = u;
+    if (p === state.provider) renderUsage(r.ok ? u : { error: u.error });
+  } catch (e) { if (p === state.provider) renderUsage({ error: e.message }); }
+  if (p !== state.provider) return; // switched meanwhile: that AI has its own timer
+  clearTimeout(usageT);
   usageT = setTimeout(refreshUsage, 60 * 1000);
 }
 $('#usage').onclick = () => refreshUsage(true);
