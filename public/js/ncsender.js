@@ -69,7 +69,7 @@ export function mapToMachine(fw, current = {}) {
   if (Object.keys(accel).length) out.accel = accel;
   if (has(11)) out.junction = s[11];
   if (has(130) || has(131) || has(132)) {
-    const cur = current?.envelope?.max || [];
+    const cur = [0, 1, 2].map(i => travelOf(current, i));
     out.envelopeMax = [has(130) ? s[130] : cur[0], has(131) ? s[131] : cur[1], has(132) ? s[132] : cur[2]];
   }
   const nm = current?.name;
@@ -80,6 +80,12 @@ export function mapToMachine(fw, current = {}) {
   if (has(341)) { info.toolChange = s[341]; info.toolChangeText = T341[s[341]] || `Tool change mode ${s[341]}.`; }
   out.info = info;
   return out;
+}
+
+// travel of an axis: the work area's size, wherever it starts
+function travelOf(m, i) {
+  const max = m?.envelope?.max?.[i];
+  return typeof max === 'number' ? Math.round((max - (Number(m.envelope.min?.[i]) || 0)) * 1000) / 1000 : max;
 }
 
 const ROWS = [
@@ -111,9 +117,7 @@ const proposedValue = (p, key) => {
 };
 const currentValue = (c, key) => {
   switch (key) {
-    case 'envelope.max.0': return c.envelope?.max?.[0];
-    case 'envelope.max.1': return c.envelope?.max?.[1];
-    case 'envelope.max.2': return c.envelope?.max?.[2];
+    case 'envelope.max.0': case 'envelope.max.1': case 'envelope.max.2': return travelOf(c, Number(key.slice(-1)));
     case 'junction': return c.junction;
     case 'name': return c.name;
     default: { const [a, b] = key.split('.'); return c[a]?.[b]; }
@@ -139,7 +143,8 @@ export function applyMachine(current, proposed, keys) {
     if (key.startsWith('envelope.max.')) {
       current.envelope = current.envelope || {};
       current.envelope.max = Array.isArray(current.envelope.max) ? current.envelope.max : [0, 0, 0];
-      current.envelope.max[Number(key.slice(-1))] = v;
+      const i = Number(key.slice(-1));
+      current.envelope.max[i] = (Number(current.envelope.min?.[i]) || 0) + v; // the controller reports travel, the work area may not start at 0
     } else if (key === 'junction' || key === 'name') current[key] = v;
     else { const [a, b] = key.split('.'); current[a] = current[a] || {}; current[a][b] = v; }
   }

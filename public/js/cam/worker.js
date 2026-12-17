@@ -341,14 +341,17 @@ function applyPattern(out, T, ctx) {
 
 // ---------------------------------------------------------------- minimum stickout
 // Longest tool stickout the finished moves need so the holder face clears any material (part or remaining stock).
-function stickoutCheck(packed, tool, grids, warn) {
-  const geom = holderGeom(tool);
+function stickoutCheck(packed, tool, grids, warn, spindle) {
+  const geom = holderGeom(tool, spindle);
   const gs = grids.filter(Boolean);
   const n = packed.length / 4;
-  const Rh = geom.holderD / 2, Rs = geom.shankD / 2, step = 0.5;
-  const ringsH = [], ringsS = [];
+  const Rs = geom.shankD / 2, step = 0.5;
+  const ringsS = [];
   const mk = (R, arr, rad) => { arr.push([0, 0]); for (const f of rad) for (let k = 0; k < 12; k++) { const a = k / 12 * 2 * Math.PI; arr.push([R * f * Math.cos(a), R * f * Math.sin(a)]); } };
-  mk(Rh, ringsH, [0.35, 0.7, 1]); mk(Rs, ringsS, [0.5, 1]);
+  mk(Rs, ringsS, [0.5, 1]);
+  // collet nut, then the wider spindle above it: more rings on wide steps, so nothing slips between the samples
+  const steps = geom.steps.map(s => { const ring = [], n = Math.max(3, Math.ceil(s.r / 6)); mk(s.r, ring, Array.from({ length: n }, (_, i) => (i + 1) / n)); return { z: s.z, ring }; });
+  let tallest = NEG; for (const g of gs) for (let i = 0; i < g.data.length; i++) if (g.data[i] > tallest) tallest = g.data[i];
   const matMax = (x, y, ring) => {
     let m = NEG;
     for (const g of gs) for (const [dx, dy] of ring) {
@@ -366,8 +369,11 @@ function stickoutCheck(packed, tool, grids, warn) {
     const prev = seen.get(key);
     if (prev !== undefined && z >= prev - 0.01) return;
     seen.set(key, z);
-    const h = matMax(x, y, ringsH);
-    if (h > NEG) needed = Math.max(needed, h - z + 1);
+    for (const s of steps) {
+      if (s.z && tallest - z + 1 - s.z <= needed) continue; // too high up to matter here
+      const h = matMax(x, y, s.ring);
+      if (h > NEG) needed = Math.max(needed, h - z + 1 - s.z);
+    }
     if (checkShank) { const hs = matMax(x, y, ringsS); if (hs > NEG) fluteNeeded = Math.max(fluteNeeded, hs - z); }
   };
   if (gs.length) {
@@ -445,7 +451,7 @@ function generate(msg) {
   // drilling-type cycles must also clear clamps
   if (out.moves && fixtures?.length) for (const m of moves) if (m.t === 0 && m.z >= stock.zmax + q.retract - 1e-6) m.z = Math.max(m.z, topRef + q.retract);
   const packed = packMoves(moves);
-  const stickoutNeeded = stickoutCheck(packed, tool, [H, useRemain ? remain.grid : null], warn);
+  const stickoutNeeded = stickoutCheck(packed, tool, [H, useRemain ? remain.grid : null], warn, machine?.spindle);
   return {
     moves: packed, warnings: warn, travelSaved, stickoutNeeded, ...(out.cycle ? { cycle: out.cycle } : {}),
     resolved: { stepover: q.stepover, stepdown: q.stepdown, resolution: res, clearanceZ: topRef + q.clearance, retractZ: topRef + q.retract },

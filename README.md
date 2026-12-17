@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/vijaypenmetsa2/datum-cam?label=release"></a>
-  <a href="../../actions/workflows/test.yml"><img alt="Tests" src="https://github.com/vijaypenmetsa2/datum-cam/actions/workflows/test.yml/badge.svg"></a>
+  <a href="../../releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/MysticManVP/datum-cam?label=release"></a>
+  <a href="../../actions/workflows/test.yml"><img alt="Tests" src="https://github.com/MysticManVP/datum-cam/actions/workflows/test.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
   <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-0078d4.svg">
   <img alt="Node.js 20+" src="https://img.shields.io/badge/node-20%2B-339933.svg">

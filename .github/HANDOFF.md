@@ -9,8 +9,8 @@ Read this whole file first. It covers what the project is, how the owner wants y
 - **Datum CAM** is an AI-assisted 3-axis CAM desktop app for CNC routers and mills. It was earlier called "AI CAM", then "Vanguard AI".
 - It is an Electron app with an Express server (`server/`) and a Three.js front end (`public/js/`). Toolpath generation runs in a worker (`public/js/cam/`).
 - The AI features call the Claude Code CLI and the Codex CLI with the user's subscription logins. They never use paid API keys.
-- **Repo:** `github.com/vijaypenmetsa2/datum-cam` (public, so the in-app updater can read releases without a login).
-- **Latest release:** v2.7.0 (Add Machine wizard and Fusion export). §6 describes v2.2.0 and is kept for background; newer changes are in `release-notes/`.
+- **Repo:** `github.com/MysticManVP/datum-cam` (public, so the in-app updater can read releases without a login). It was under another account name until Dec 2026; the updater uses the repository number, so a rename can't break or hijack it.
+- **Latest release:** v2.7.1 (CAD machine fixes; v2.7.0 added the Add Machine wizard and Fusion export). §6 describes v2.2.0 and is kept for background; newer changes are in `release-notes/`.
 
 ### Key files
 | Area | Files |
@@ -100,8 +100,8 @@ Why not GitHub Actions: in Dec 2026 its Windows runner kept failing the launch t
 
 **In progress when this session stopped. Check this first:**
 - The owner published v2.2.0 on GitHub as a pre-release. Two workflow runs started, one for the release and one for the tag, and they were still building.
-- Check that both runs succeeded. The release should be marked latest with both .exe files attached: `gh api repos/vijaypenmetsa2/datum-cam/releases/latest --jq '.tag_name, [.assets[].name]'`
-- If a run failed, read its log (`gh api repos/vijaypenmetsa2/datum-cam/actions/runs?per_page=5`), fix, and re-run. Re-runs upload with `--clobber`.
+- Check that both runs succeeded. The release should be marked latest with both .exe files attached: `gh api repos/MysticManVP/datum-cam/releases/latest --jq '.tag_name, [.assets[].name]'`
+- If a run failed, read its log (`gh api repos/MysticManVP/datum-cam/actions/runs?per_page=5`), fix, and re-run. Re-runs upload with `--clobber`.
 
 ## 7. Known limits and open items
 - **Sim display:**

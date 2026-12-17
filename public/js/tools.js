@@ -28,16 +28,20 @@ export const DEFAULT_TOOLS = [
 
 // Holder / stickout geometry of a tool (all mm). stickout = holder face to tool tip; the shank runs from
 // the top of the flutes up to the holder face. Defaults fit a typical ER20 collet nut.
+// spindle: the real collet nut and spindle of a CAD machine, [{ z, r, top }] above the nose (spindleShape in machinecad.js).
+// steps: everything above the tool that must stay clear, lowest first. A holder typed in for the tool replaces the nut.
 export const DEFAULT_HOLDER = { diameter: 35, length: 45 };
-export function holderGeom(t) {
+export function holderGeom(t, spindle = null) {
   const flute = Math.max(0.1, Number(t?.fluteLength) || 10);
   const stickout = Math.max(flute, Number(t?.stickout) || flute + 10);
   const shankD = Math.max(Number(t?.shankDiameter) || 0, Number(t?.diameter) || 0, 0.1);
-  const h = t?.holder || {};
+  const h = t?.holder || {}, own = Number(h.diameter) > 0 || Number(h.length) > 0, nut = spindle?.length && !own ? spindle[0] : null;
+  const holderD = Math.max(shankD, nut ? nut.r * 2 : Number(h.diameter) || DEFAULT_HOLDER.diameter);
+  const holderL = Math.max(1, nut ? nut.top : Number(h.length) || DEFAULT_HOLDER.length);
+  const above = (spindle || []).slice(nut ? 1 : 0).filter(s => s.top > holderL).map(s => ({ ...s, z: Math.max(s.z, holderL) }));
   return {
     fluteLength: flute, stickout, shankLength: stickout - flute, shankD,
-    holderD: Math.max(shankD, Number(h.diameter) || DEFAULT_HOLDER.diameter),
-    holderL: Math.max(1, Number(h.length) || DEFAULT_HOLDER.length),
+    holderD, holderL, steps: [{ z: 0, r: holderD / 2, top: holderL }, ...above],
   };
 }
 

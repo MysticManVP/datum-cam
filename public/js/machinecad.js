@@ -442,6 +442,33 @@ export function machineNumbers(cfg) {
     clearance: cfg.beamZ == null ? null : round1(cfg.beamZ - tableZ),
   };
 }
+// Outline of the collet nut and spindle above the nose: [{ z, r, top }], each step wider than the one below. Used to check for collisions.
+export function spindleShape(data, cfg) {
+  const T = indexTree(data), sp = cfg.spindle != null ? T.byId.get(cfg.spindle) : undefined;
+  if (sp == null) return null;
+  const R = [], [nx, ny, nz] = cfg.nose; // widest radius in each millimetre of height
+  for (const i of T.under(sp)) {
+    const m = data.meshes[i], P = n => { const p = apply(cfg.R, cfg.t, [m.pos[n * 3], m.pos[n * 3 + 1], m.pos[n * 3 + 2]]); return [p[0] - nx, p[1] - ny, p[2] - nz]; };
+    for (let f = 0; f < m.idx.length; f += 3) {
+      const t = [P(m.idx[f]), P(m.idx[f + 1]), P(m.idx[f + 2])];
+      for (let e = 0; e < 3; e++) {
+        const a = t[e], b = t[(e + 1) % 3], [lo, hi] = a[2] < b[2] ? [a, b] : [b, a], h = hi[2] - lo[2];
+        for (let k = Math.max(0, Math.floor(lo[2] + 1e-3)); k <= hi[2] + 1e-3; k++) for (const z of [Math.max(k, lo[2]), Math.min(k + 1, hi[2])]) {
+          const u = h > 1e-9 ? Math.min(1, Math.max(0, (z - lo[2]) / h)) : 0;
+          R[k] = Math.max(R[k] || 0, Math.hypot(lo[0] + (hi[0] - lo[0]) * u, lo[1] + (hi[1] - lo[1]) * u), h > 1e-9 ? 0 : Math.hypot(hi[0], hi[1]));
+        }
+      }
+    }
+  }
+  const out = [];
+  for (let k = 0; k < R.length; k++) {
+    const r = R[k] || 0, last = out.at(-1);
+    if (!last) out.push({ z: 0, r });
+    else if (r > last.r + 1) { if (k - last.z < 5) last.r = r; else out.push({ z: k, r }); } // a chamfer is part of the step above it
+    else last.r = Math.max(last.r, r);
+  }
+  return out.length && out[0].r > 1 ? out.map((s, i) => ({ z: s.z, r: round1(s.r + 0.05), top: out[i + 1]?.z ?? R.length })) : null;
+}
 // What still needs a look before the numbers can be trusted.
 export function openQuestions(cfg) {
   const out = [], n = machineNumbers(cfg);
@@ -594,6 +621,7 @@ export function buildCadRig(THREE, data, cfg, hidden = {}) {
   };
   // idle: where it was drawn, with Z all the way up
   rig.park = () => rig.pose(cfg.nose[0], cfg.nose[1], cfg.nose[2] - cfg.stickout + cfg.range.z[1], cfg.stickout);
+  rig.spindleShown = () => cfg.spindle != null && !T.chain(T.byId.get(cfg.spindle) ?? T.root).some(i => hidden[data.nodes[i].id]);
   rig.dispose = () => { for (const m of mats.values()) m.dispose(); };
   rig.refresh();
   return rig;

@@ -39,6 +39,11 @@ const x = d.find(r => r.key === 'envelope.max.0');
 assert.deepEqual([x.label, x.from, x.to, x.unit], ['X travel', 300, 330, 'mm']);
 assert.equal(diffMachine(cur, { junction: 0.01 + 1e-9 }).length, 0);
 const cp = structuredClone(cur);
+{ // a work area that doesn't start at 0 (CAD machine): travel is compared and applied as a size
+  const c = { ...cur, envelope: { min: [309.8, 146.9, 928.7], max: [639.8, 480.7, 1063.7] } }, p = mapToMachine({ settings: { 130: 330, 132: 120 } }, c), dd = diffMachine(c, p).filter(r => r.key.startsWith('envelope'));
+  assert.deepEqual(dd.map(r => [r.key, r.from, r.to]), [['envelope.max.2', 135, 120]]);
+  assert.deepEqual(applyMachine(structuredClone(c), p, ['envelope.max.2']).envelope.max, [639.8, 480.7, 1048.7]);
+}
 applyMachine(cp, m, ['envelope.max.0', 'accel.z', 'name']);
 assert.deepEqual(cp.envelope.max, [330, 320, 100]); assert.equal(cp.accel.z, 200); assert.equal(cp.accel.y, 500); assert.equal(cp.name, 'BlackBox X32'); assert.equal(cp.limits.maxFeedXY, 3000);
 

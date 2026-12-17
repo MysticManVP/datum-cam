@@ -8,7 +8,8 @@ import http from 'node:http';
 import https from 'node:https';
 import { spawn } from 'node:child_process';
 
-const DEFAULT_API = 'https://api.github.com/repos/vijaypenmetsa2/datum-cam/releases/latest';
+// The repository's permanent number, not its owner's name: an old GitHub name can be taken over by someone else after a rename.
+export const DEFAULT_API = 'https://api.github.com/repositories/1485920499/releases/latest';
 const ASSET_RE = /^Datum-CAM-.*-portable\.exe$/;
 const SETUP_RE = /^Datum-CAM-Setup-.*\.exe$/i;
 export const UPDATE_DIR = () => path.join(os.tmpdir(), 'Datum CAM update');

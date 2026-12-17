@@ -3,8 +3,11 @@ import http from 'node:http';
 
 process.env.DATUM_UPDATE_ALLOW_HTTP_LOCAL = '1';
 delete process.env.PORTABLE_EXECUTABLE_FILE;
-const { compareVersions, isAllowedHost, pickAssets, updatePlan } = await import('../server/update.js');
+const { compareVersions, isAllowedHost, pickAssets, updatePlan, DEFAULT_API } = await import('../server/update.js');
 const { startServer } = await import('../server/index.js');
+
+// updates come from the repository's permanent number: an account name can change hands
+assert.match(DEFAULT_API, /^https:\/\/api\.github\.com\/repositories\/\d+\/releases\/latest$/);
 
 // compareVersions
 assert.equal(compareVersions('1.7.1', '1.7.0'), 1);

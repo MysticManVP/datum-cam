@@ -20,7 +20,7 @@ import * as nc from './ncsender.js';
 import { smartOrder, findThinWalls, toolChanges } from './order.js';
 import { initUpdater } from './updater.js';
 import { buildMachine, normalizeSpec, specFromNumbers, envelopeOf, gantryClearanceIssue } from './machinemodel.js';
-import { buildCadRig, machineNumbers, validCadConfig } from './machinecad.js';
+import { buildCadRig, machineNumbers, setTravel, spindleShape, validCadConfig } from './machinecad.js';
 import { openWizard, isWizardFile } from './machinewizard.js';
 import { leftoverReport } from './cam/leftover.js';
 import * as postMod from './post.js';
@@ -664,7 +664,7 @@ function select(id) {
   if (state.picking && state.picking.opId !== id) stopPick();
   viewer.highlight(opById(id) ? id : null);
   const op = opById(id);
-  if (op) { if (!toolless(op)) viewer.setTool(toolById(op.toolId)); viewer.hideTool(); }
+  if (op) { if (!toolless(op)) viewer.setTool(toolById(op.toolId), spindleOf()); viewer.hideTool(); }
   renderTree(); renderProps(); renderMarkers();
 }
 
@@ -775,7 +775,7 @@ function renderOpProps(P, op) {
   if (P.querySelector('#simOne')) P.querySelector('#simOne').onclick = () => startSim([op]);
   if (P.querySelector('#aiOne')) P.querySelector('#aiOne').onclick = () => { toggleChat(true); sendChat(`Review the operation "${op.name}" (id ${op.id}) for my machine and material and tune its parameters/feeds if it would improve it. Explain briefly.`); };
   const ft = P.querySelector('#f_tool');
-  if (ft) ft.onchange = () => { op.toolId = ft.value; op.feeds = feedsFor(op.type, toolById(op.toolId)); op.feedsAuto = true; invalidate(op); viewer.setTool(toolById(op.toolId)); renderProps(); renderTree(); };
+  if (ft) ft.onchange = () => { op.toolId = ft.value; op.feeds = feedsFor(op.type, toolById(op.toolId)); op.feedsAuto = true; invalidate(op); viewer.setTool(toolById(op.toolId), spindleOf()); renderProps(); renderTree(); };
   const cf = P.querySelector('#calcFeeds');
   if (cf) cf.onclick = () => { op.feeds = feedsFor(op.type, tool); op.feedsAuto = true; invalidate(op); renderProps(); };
   P.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => startPick(op, b.dataset.pick));
@@ -1014,7 +1014,9 @@ function refreshScene() {
   viewer.setFixtures(fixtureBoxes());
   viewer.setMachineOffset(machineOffset());
   viewer.setMachineVisible(state.view.machine);
-  viewer.setEnvelope(state.machine.envelope.min, state.machine.envelope.max, state.view.machine);
+  const env = state.machine.envelope, bed = Number(state.machine.tableZ) || 0; // the work area is drawn down to the bed: the tool may reach lower, but not usefully
+  viewer.setFloor(env.min, env.max, bed);
+  viewer.setEnvelope([env.min[0], env.min[1], Math.min(Math.max(env.min[2], bed), env.max[2])], env.max, state.view.machine);
   viewer.setPartVisible(state.view.part);
   viewer.setAllToolpathsVisible(state.view.paths);
   renderViewToggles();
@@ -1214,7 +1216,7 @@ function fixtureBoxes() {
 function genRequest(op, tool) {
   return {
     op: { type: op.type, params: op.params }, tool, stock: stockBox(), fixtures: fixtureBoxes(),
-    machine: { ...state.machine.limits, travelTop: travelTop(), rigidity: state.machine.rigidity, safeMode: state.settings.safeMode, fixtureClearance: state.settings.fixtureClearance },
+    machine: { ...state.machine.limits, travelTop: travelTop(), rigidity: state.machine.rigidity, safeMode: state.settings.safeMode, fixtureClearance: state.settings.fixtureClearance, spindle: spindleOf() },
   };
 }
 function dynamics() {
@@ -1509,6 +1511,13 @@ function startSim(only, trial = false) {
   };
   sim.raf = requestAnimationFrame(tick);
 }
+const spindleOf = () => { // the real collet nut and spindle of a CAD machine (null: use the tool's holder)
+  if (!useCadModel()) return null;
+  const c = state.machine.cad, k = `${c.spindle}|${c.R}|${c.nose}`;
+  if (spindleCache.data !== machineCad || spindleCache.k !== k) spindleCache = { data: machineCad, k, shape: spindleShape(machineCad, c) };
+  return spindleCache.shape;
+};
+let spindleCache = {};
 // Tool tip in setup coords -> tool + (if there is a simple or CAD machine) the moving machine axes.
 function simMove(p) {
   viewer.moveTool(p[0], p[1], p[2]);
@@ -1527,7 +1536,7 @@ function advanceSim(t) {
   let budget = sim.trial ? 40000 : 400000; // off screen: steps small enough to keep the task panel responsive
   while (sim.idx <= end && sim.idx < tl.segs.length && budget-- > 0) {
     const s = tl.segs[sim.idx];
-    if (s.ei !== sim.ei) { sim.ei = s.ei; ss.cur = s.ei; ss.setTool(tl.entries[s.ei].tool); if (!sim.trial) viewer.setTool(tl.entries[s.ei].tool); }
+    if (s.ei !== sim.ei) { sim.ei = s.ei; ss.cur = s.ei; ss.setTool(tl.entries[s.ei].tool); if (!sim.trial) viewer.setTool(tl.entries[s.ei].tool, spindleOf()); }
     if (s.dwell) { sim.idx++; continue; }
     if (sim.idx === end && t < s.t1) {
       const f = (t - s.t0) / Math.max(1e-9, s.t1 - s.t0);
@@ -1562,21 +1571,21 @@ function simChecks(s, e) {
     const [hx, hy, hz] = [0, 1, 2].map(i => s.a[i] + at * (s.b[i] - s.a[i]));
     sim.clamps.push({ opId: e.op.id, name: f.name, t: s.t0 + at * (s.t1 - s.t0), x: hx, y: hy, z: hz });
   }
-  const g = holderGeom(tool);
-  const topFlutes = z + g.stickout - 0.5; // the holder's face
+  const g = holderGeom(tool, spindleOf());
   const ring = (r, f) => {
     let m = f(x, y);
-    for (let k = 0; k < 8; k++) m = Math.max(m, f(x + r * Math.cos(k * Math.PI / 4), y + r * Math.sin(k * Math.PI / 4)));
+    const n = Math.max(8, Math.ceil(r)); // samples at most ~6 mm apart around a wide spindle
+    for (let k = 0; k < n; k++) { const a = k * 2 * Math.PI / n; m = Math.max(m, f(x + r * Math.cos(a), y + r * Math.sin(a))); }
     return m;
   };
   const hAt = (px, py) => { const v = sim.ss.heightAt(px, py); return Number.isFinite(v) ? v : -Infinity; };
   let hit = null;
-  const stockMax = ring(g.holderD / 2, hAt);
-  if (stockMax > topFlutes) hit = { what: 'holder', max: stockMax };
-  // holder against clamps, along the whole move: the holder spans tip Z + stickout (less 0.5) up to + holder length
-  if (!hit) for (const f of sim.fx) {
-    const tipLow = f.zbot - g.stickout - g.holderL, tipHigh = f.ztop - g.stickout + 0.5;
-    if (sweptBox(s.a, s.b, f, g.holderD / 2, tipLow, tipHigh) !== null) { hit = { what: 'holder', max: f.ztop, clamp: f.name }; break; }
+  for (const p of g.steps) { // the collet nut or holder first, then the wider spindle above it
+    const face = g.stickout + p.z, top = g.stickout + p.top;
+    if (z + face - 0.5 < sim.ss.stock.zmax) { const m = ring(p.r, hAt); if (m > z + face - 0.5) hit = { max: m - p.z }; }
+    // against clamps, along the whole move: this step spans tip Z + face (less 0.5) up to its top
+    if (!hit) for (const f of sim.fx) if (sweptBox(s.a, s.b, f, p.r, f.zbot - top, f.ztop - face + 0.5) !== null) { hit = { max: f.ztop - p.z, clamp: f.name }; break; }
+    if (hit) break;
   }
   if (hit) {
     const key = `h${e.op.id}`;
@@ -1788,6 +1797,9 @@ function openMachineDialog() {
   const sm = m.simpleModel;
   const simpleDef = sm ? { x: sm.travel.x, y: sm.travel.y, z: sm.travel.z, c: sm.clearance }
     : { x: +(m.envelope.max[0] - m.envelope.min[0]).toFixed(1), y: +(m.envelope.max[1] - m.envelope.min[1]).toFixed(1), z: +(m.envelope.max[2] - m.envelope.min[2]).toFixed(1), c: 150 };
+  // heights of a CAD machine are shown from the top of its bed (the work plate), not from the floor
+  const cad = useCadModel() ? m.cad : null, plate = cad ? cad.bedBase : 0, plateName = cad?.bedPart || 'bed in your model';
+  const fromPlate = v => Math.round((Number(v) - plate) * 10) / 10;
   const dlg = modal({
     title: 'Machine setup', iconName: 'machine',
     body: `<div class="cols"><div>
@@ -1797,7 +1809,7 @@ function openMachineDialog() {
       <div class="ai-card"><b>${icon('ai', 15)} Tell Datum CAM what your machine is</b>
         <textarea id="mDesc" rows="3" style="width:100%;margin:8px 0" placeholder="e.g. my machine is a PrintNC with 330x330mm and 150mm Z and I use grblHAL">${esc(m.description || '')}</textarea>
         <button class="primary" id="mDescribe">${icon('spark', 15)}Set up my machine</button>
-        <p style="margin-top:8px">${aiName()} fills in the travel, controller and safe cutting limits. You can change anything on the right.</p></div>
+        <p style="margin-top:8px">${aiName()} fills in the ${useCadModel() ? 'controller and safe cutting limits. Your travel and bed height stay as they are in your CAD machine.' : 'travel, controller and safe cutting limits.'} You can change anything on the right.</p></div>
       ${ai ? `<div class="ai-card"><p><b>${esc(ai.name || m.name)}</b> · ${esc(ai.machineType || '')} · confidence ${Math.round((ai.confidence || 0) * 100)}%</p>${ai.travel ? `<p>Travel ${ai.travel.x} × ${ai.travel.y} × ${ai.travel.z} mm</p>` : ''}${ai.toolChange ? `<p><b>Tool changes:</b> ${esc(ai.toolChange)}</p>` : ''}<p>${esc(ai.notes || '')}</p>
         ${ai.scaleLooksWrong ? `<p class="warn-txt">The AI thinks the model scale is wrong — try units: ${esc(ai.suggestedUnits)}</p>` : ''}${ai.upAxisLooksWrong ? '<p class="warn-txt">The AI thinks the up-axis is wrong — try switching Y/Z.</p>' : ''}</div>` : ''}
       <h5>SIMPLE MODEL FROM A PICTURE</h5>
@@ -1819,7 +1831,7 @@ function openMachineDialog() {
     </div><div>
       <div class="fields"><label>Machine name</label><input data-k="name" value="${esc(m.name)}" /></div>
       <h5>WORK ENVELOPE (MM)</h5>
-      <div class="fields">${fieldsHtml([['env.min.0', 'Min X', 'mm', m.envelope.min[0]], ['env.max.0', 'Max X', 'mm', m.envelope.max[0]], ['env.min.1', 'Min Y', 'mm', m.envelope.min[1]], ['env.max.1', 'Max Y', 'mm', m.envelope.max[1]], ['env.min.2', 'Min Z (lowest tool tip)', 'mm', m.envelope.min[2]], ['env.max.2', 'Max Z', 'mm', m.envelope.max[2]], ['tableZ', 'Table / spoilboard Z', 'mm', m.tableZ]])}</div><p class="muted-p" style="margin:6px 0 0">Move the part on the bed in Setup → Position on machine.</p>
+      <div class="fields">${fieldsHtml([['env.min.0', 'Min X', 'mm', m.envelope.min[0]], ['env.max.0', 'Max X', 'mm', m.envelope.max[0]], ['env.min.1', 'Min Y', 'mm', m.envelope.min[1]], ['env.max.1', 'Max Y', 'mm', m.envelope.max[1]], ['env.min.2', cad ? 'Lowest tool tip' : 'Min Z (lowest tool tip)', 'mm', fromPlate(m.envelope.min[2])], ['env.max.2', cad ? 'Highest tool tip' : 'Max Z', 'mm', fromPlate(m.envelope.max[2])], ['tableZ', cad ? 'Spoilboard thickness' : 'Table / spoilboard Z', 'mm', fromPlate(m.tableZ)]])}</div>${cad ? `<p class="muted-p" style="margin:6px 0 0">These three heights are measured from the top of the <b>${esc(plateName)}</b>. Below it is negative. Enter 0 if there is no spoilboard.</p>` : ''}<p class="muted-p" style="margin:6px 0 0">Move the part on the bed in Setup → Position on machine.</p>
       <h5>CUTTING LIMITS — TOOLPATHS NEVER EXCEED THESE</h5>
       <div class="fields">${fieldsHtml([['maxFeedXY', 'Max feed XY', 'mm/min', l.maxFeedXY], ['maxFeedZ', 'Max feed Z', 'mm/min', l.maxFeedZ], ['rapid', 'Rapid rate', 'mm/min', l.rapid], ['minRPM', 'Min spindle', 'rpm', l.minRPM], ['maxRPM', 'Max spindle', 'rpm', l.maxRPM], ['maxDOC', 'Max depth of cut', 'mm', l.maxDOC], ['maxDOCxD', 'Max depth of cut', '×D', l.maxDOCxD], ['maxWOC', 'Max width of cut', 'mm', l.maxWOC], ['maxSlotDepth', 'Max full-width slot depth', 'mm', l.maxSlotDepth], ['maxSlotDepthxD', 'Max slot depth', '×D', l.maxSlotDepthxD], ['maxToolDiameter', 'Max tool diameter', 'mm', l.maxToolDiameter]])}
         <label>Controller</label><select data-k="controller">${Object.entries(POSTS).map(([k, p]) => `<option value="${k}" ${k === l.controller ? 'selected' : ''}>${p.name}</option>`).join('')}</select></div>
@@ -1906,8 +1918,8 @@ function openMachineDialog() {
       if (k.startsWith('sm.')) return;
       if (k === 'name') m.name = v;
       else if (k === 'controller') { l.controller = v; state.post.post = v; }
-      else if (k.startsWith('env.')) { const [, mm, a] = k.split('.'); m.envelope[mm][+a] = Number(v); }
-      else if (k === 'tableZ') m.tableZ = Number(v);
+      else if (k.startsWith('env.')) { const [, mm, a] = k.split('.'), z = a === '2' ? plate : 0; if (num(v) != null) m.envelope[mm][+a] = Math.round((num(v) + z) * 1000) / 1000; }
+      else if (k === 'tableZ') { if (num(v) != null && (!cad || num(v) >= 0)) { m.tableZ = Math.round((num(v) + plate) * 1000) / 1000; if (cad && (cad.spoilboard != null || num(v) > 0)) cad.spoilboard = num(v); } }
       else l[k] = num(v) ?? l[k];
     });
   };
@@ -1931,13 +1943,13 @@ function openMachineDialog() {
       const j = r.json;
       if (!j) throw new Error('The AI did not return machine settings. Try again.');
       if (j.machineName) m.name = j.machineName;
-      if (j.travel) {
+      if (j.travel && !cad) { // a CAD machine's travel and bed are measured: only the limits change
         const o = machineRaw ? m.envelope.min : [0, 0, 0];
         m.envelope = { min: [...o], max: [o[0] + +j.travel.x, o[1] + +j.travel.y, o[2] + +j.travel.z] };
         if (!machineRaw) m.tableZ = 0;
       }
       applyLimits(j);
-      m.ai = { provider: aiName(), name: j.machineName, machineType: j.machineType, confidence: j.confidence, travel: j.travel, toolChange: j.toolChange, notes: j.notes };
+      m.ai = { provider: aiName(), name: j.machineName, machineType: j.machineType, confidence: j.confidence, travel: cad ? null : j.travel, toolChange: j.toolChange, notes: j.notes };
       panel.finish(`Machine set up: ${m.name}`, []);
       setTimeout(() => panel.close(), 1500);
       afterAI();
@@ -3010,6 +3022,11 @@ async function ncGetMachineSettings(back) {
     if (!keys.length) return toast('Tick at least one setting to apply', 'warn');
     const before = state.machine.limits.controller;
     state.machine = nc.applyMachine(state.machine, proposed, keys);
+    if (useCadModel()) { // keep the CAD machine's own travel in step, growing or shrinking it at the end that has room
+      const c = state.machine.cad;
+      for (const [i, a] of ['x', 'y', 'z'].entries()) if (keys.includes('envelope.max.' + i)) setTravel(c, a, proposed.envelopeMax[i]);
+      if (keys.some(k => k.startsWith('envelope.'))) state.machine.envelope = machineNumbers(c).envelope;
+    }
     const c = state.machine.limits?.controller;
     if (c && c !== before) state.post.post = c;
     for (const op of state.ops) if (op.moves) op.status = 'pending';

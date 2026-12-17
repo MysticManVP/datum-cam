@@ -36,4 +36,12 @@ assert.ok(short.warnings.some(w => /Holder would hit/.test(w)), 'short tool warn
 const long = gen('contour', {}, mk(40));
 assert.ok(long.stickoutNeeded > 0 && long.stickoutNeeded <= 40);
 assert.ok(!long.warnings.some(w => /Holder would hit/.test(w)), 'long tool does not warn');
+// a CAD machine's real spindle: a slim collet nut needs less, and the wide body above it counts too
+const withSpindle = spindle => call({ cmd: 'generate', op: { type: 'contour', params: opDefaults('contour') }, tool: { type: 'flat', diameter: 6, fluteLength: 4, stickout: 5 }, machine: { ...machine, spindle }, stock, fixtures: [] }).stickoutNeeded;
+const nut = { z: 0, r: 17.5, top: 45 };
+assert.equal(withSpindle([nut]), short.stickoutNeeded, 'same shape, same answer');
+const slim = withSpindle([{ z: 0, r: 3.2, top: 45 }]);
+assert.ok(slim <= short.stickoutNeeded);
+assert.ok(withSpindle([{ z: 0, r: 3.2, top: 1 }, { z: 1, r: 40, top: 200 }]) >= Math.max(slim, short.stickoutNeeded - 1.01), 'the body above the nut is checked');
+assert.equal(withSpindle([{ z: 0, r: 3.2, top: 60 }, { z: 60, r: 40, top: 200 }]), slim, 'a body well above the part does not matter');
 console.log('stickout.test.mjs: all checks passed (needed ' + short.stickoutNeeded + ' mm)');

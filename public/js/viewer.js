@@ -67,7 +67,8 @@ export class Viewer {
     this.machineContent = new THREE.Group(); this.machineGroup.add(this.machineContent);
     this.setupGroup = new THREE.Group(); this.world.add(this.setupGroup);
     this.pathGroup = new THREE.Group(); this.setupGroup.add(this.pathGroup);
-    this.grid = this.makeGrid(400, 10); this.scene.add(this.grid);
+    this.floor = { x0: -200, y0: -200, x1: 200, y1: 200, z: 0 }; this.machineAt = new THREE.Vector3();
+    this.grid = this.makeGrid(); this.scene.add(this.grid);
     this.wcs = this.makeTriad(20); this.setupGroup.add(this.wcs);
     this.paths = new Map();
     this.pickCb = null;
@@ -181,11 +182,7 @@ export class Viewer {
 
   setTheme(dark) {
     this.dark = dark;
-    const z = this.grid.position.z;
-    this.scene.remove(this.grid);
-    this.grid = this.makeGrid(400, 10);
-    this.grid.position.z = z;
-    this.scene.add(this.grid);
+    this.rebuildGrid();
     for (const g of this.edgeGroups) this.colorEdges(g);
     if (this.partMesh) this.partMesh.material.color.set(this.partColor());
   }
@@ -208,13 +205,28 @@ export class Viewer {
     } catch {}
   }
 
-  makeGrid(size, step) {
+  // The floor of the work area: exactly the X/Y travel, at bed height, with a line every 10 mm (50 mm on big machines).
+  makeGrid() {
+    const { x0, y0, x1, y1 } = this.floor, step = Math.max(x1 - x0, y1 - y0) > 1500 ? 50 : 10, light = this.dark === false, pts = [];
+    for (let x = x0; x < x1 - step * 0.2; x += step) pts.push(x, y0, 0, x, y1, 0);
+    for (let y = y0; y < y1 - step * 0.2; y += step) pts.push(x0, y, 0, x1, y, 0);
+    pts.push(x1, y0, 0, x1, y1, 0, x0, y1, 0, x1, y1, 0); // the far edges always close it
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     const g = new THREE.Group();
-    const light = this.dark === false;
-    const minor = new THREE.GridHelper(size, size / step, light ? 0xb5b8be : 0x393c42, light ? 0xd0d2d6 : 0x292b30);
-    minor.rotation.x = Math.PI / 2; minor.material.transparent = true; minor.material.opacity = 0.55;
-    g.add(minor);
+    g.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: light ? 0xd0d2d6 : 0x292b30, transparent: true, opacity: 0.55 })));
     return g;
+  }
+  rebuildGrid() {
+    const { visible } = this.grid;
+    this.scene.remove(this.grid); this.grid.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
+    this.grid = this.makeGrid(); this.grid.visible = visible; this.scene.add(this.grid); this.placeGrid();
+  }
+  // a hair above the bed, so the two surfaces don't flicker through each other
+  placeGrid() { this.grid.position.set(this.machineAt.x, this.machineAt.y, this.machineAt.z + this.floor.z + 0.6); }
+  setFloor(min, max, z) { // machine coordinates
+    const f = { x0: +min[0], y0: +min[1], x1: +max[0], y1: +max[1], z: +z };
+    if (!Object.values(f).every(Number.isFinite) || f.x1 <= f.x0 || f.y1 <= f.y0 || f.x1 - f.x0 > 20000 || f.y1 - f.y0 > 20000) return;
+    if (Object.keys(f).some(k => f[k] !== this.floor[k])) { this.floor = f; this.rebuildGrid(); }
   }
 
   makeTriad(len) {
@@ -252,8 +264,10 @@ export class Viewer {
     const e = envelopeOf(r.spec);
     applyPose(r, e.min[0], e.min[1], e.max[2]);
   }
-  setMachineVisible(v) { this.machineGroup.visible = v; }
-  setMachineOffset(v3) { this.machineGroup.position.copy(v3); }
+  setMachineVisible(v) { this.machineGroup.visible = v; this.syncHolder(); }
+  setMachineOffset(v3) { this.machineGroup.position.copy(v3); this.machineAt.copy(v3); this.placeGrid(); }
+  // A CAD machine shows its own collet nut: the drawn holder is only for when the spindle isn't on screen.
+  syncHolder() { if (this.toolHolder) this.toolHolder.visible = !(this.machineRig?.cad && this.machineGroup.visible && this.machineRig.spindleShown()); }
   setEnvelope(min, max, visible = true) {
     if (this.envelope) { this.machineGroup.remove(this.envelope); this.envelope = null; }
     if (!min || !max || !visible) return;
@@ -310,8 +324,6 @@ export class Viewer {
     g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: 0xffa34d, transparent: true, opacity: 0.85 })));
     g.position.set((box.xmin + box.xmax) / 2, (box.ymin + box.ymax) / 2, (box.zmin + box.zmax) / 2);
     this.stockObj = g; this.setupGroup.add(g);
-    // grid follows stock bottom
-    this.grid.position.set(0, 0, box.zmin - 0.01);
   }
 
   setWCS(p) {
@@ -382,11 +394,11 @@ export class Viewer {
   }
 
   // ---------------- tool
-  setTool(tool) {
-    this.toolObj.clear();
+  setTool(tool, spindle = null) {
+    this.toolObj.clear(); this.toolHolder = null;
     if (!tool) return;
     const R = tool.diameter / 2, prof = toolProfile(tool);
-    const hg = holderGeom(tool);
+    const hg = holderGeom(tool, spindle);
     const flute = hg.fluteLength;
     const pts = [];
     const n = 24;
@@ -403,8 +415,9 @@ export class Viewer {
     const holder = new THREE.Mesh(new THREE.LatheGeometry(hp, 40), new THREE.MeshStandardMaterial({ color: 0x4a525c, metalness: 0.75, roughness: 0.35, side: THREE.DoubleSide }));
     holder.rotation.x = Math.PI / 2; holder.position.z = hg.stickout;
     this.toolObj.add(cut, shank, holder);
+    this.toolHolder = holder; this.syncHolder();
   }
-  moveTool(x, y, z) { this.toolObj.position.set(x, y, z); this.toolObj.visible = true; }
+  moveTool(x, y, z) { this.toolObj.position.set(x, y, z); this.toolObj.visible = true; this.syncHolder(); }
   hideTool() { this.toolObj.visible = false; }
 
   // ---------------- simulation stock mesh
@@ -435,7 +448,9 @@ export class Viewer {
     this.controls.update();
   }
   fitMachine() {
-    const b = new THREE.Box3().expandByObject(this.machineGroup);
+    // only what is switched on: with the table and panels off, the view closes in on the rest
+    const b = new THREE.Box3(), add = o => { if (!o.visible) return; if (o.geometry) b.union(new THREE.Box3().setFromObject(o)); for (const c of o.children) add(c); };
+    this.machineGroup.updateWorldMatrix(true, true); add(this.machineGroup);
     if (!b.isEmpty()) this.fit(new THREE.Vector3(1, -1.3, 0.9), b);
   }
   view(name) {

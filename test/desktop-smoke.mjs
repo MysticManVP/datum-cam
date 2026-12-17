@@ -188,6 +188,17 @@ app.whenReady().then(async () => {
   assert.deepEqual([m.envelope.max[0] - m.envelope.min[0], m.envelope.max[1] - m.envelope.min[1], m.envelope.max[2] - m.envelope.min[2]].map(Math.round), [280, 400, 100]);
   assert.equal(m.limits.controller, 'grblHAL'); assert.equal(m.tableZ, 868); assert.equal(m.ai, null);
   assert.deepEqual(await run("[...document.querySelectorAll('.machine-part')].map(b => b.textContent)"), ['Panels', 'Table']);
+  // Machine setup shows heights from the top of the bed in the model (850), not from the floor
+  await run("button('Machine').click()"); await until("q('#mWizard')");
+  const field = k => run(`q('#modal [data-k="${k}"]').value`);
+  assert.deepEqual([await field('tableZ'), await field('env.min.2'), await field('env.max.2')], ['18', '50', '150']);
+  await run(`q('#modal [data-k="tableZ"]').value = '12.7'; click('#mSave')`);
+  let after = await machine();
+  assert.deepEqual([after.tableZ, after.cad.spoilboard, after.envelope], [862.7, 12.7, m.envelope], 'only the spoilboard changed');
+  await run(`window.fakeAI = () => ({ machineName: 'Named by AI', travel: { x: 1, y: 2, z: 3 }, suggestedLimits: { maxFeedXY: 4321 } }); button('Machine').click(); q('#mDesc').value = 'my cnc'; click('#mDescribe')`);
+  await until("!q('.aitask') && q('#mWizard')", 'AI limits for a CAD machine'); after = await machine();
+  assert.deepEqual([after.tableZ, after.envelope, after.limits.maxFeedXY], [862.7, m.envelope, 4321], 'the AI sets limits but keeps the measured travel and bed');
+  await run("click('#mCancel')");
   await run("click('.machine-part')"); assert.equal(await run("q('.machine-part').classList.contains('off')"), true);
   await new Promise(r => setTimeout(r, 700)); await wc.reload(); await new Promise(r => setTimeout(r, 1500));
   await until("document.querySelector('#undoJob')?.onclick && document.querySelectorAll('.machine-part').length === 2", 'machine is back after a restart');

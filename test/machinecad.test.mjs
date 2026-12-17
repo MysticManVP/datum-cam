@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import * as M from '../public/js/machinecad.js';
+import { holderGeom } from '../public/js/tools.js';
 import { box, R0, exported, at, parts } from './machine-fixture.mjs';
 
 const near = (a, b, m, e = 0.15) => assert.ok(Math.abs(a - b) < e, `${m}: ${a} vs ${b}`);
@@ -72,6 +73,19 @@ for (const flip of [1, -1]) {
   assert.deepEqual([q.y, q.x, q.z], [[0, -20, 0], [10, 0, 0], [10, 0, -5]]);
   const panels = d.nodes[at('Panels:1')].id; c.type = 'gantry';
   rig.refresh(c, { [panels]: true }); let off = 0; rig.root.traverse(o => { if (o.isMesh && !o.visible) off++; }); assert.equal(off, 2, 'hiding a group hides what is inside');
+}
+
+// ---- the real collet nut and spindle are what must stay clear of the part
+{
+  const d = M.machineFromExport(exported(R0.yUp), 's.datummachine'), c = M.analyzeMachine(d), shape = M.spindleShape(d, c);
+  assert.equal(shape.length, 2, 'collet, then body'); near(shape[0].r, Math.hypot(10, 10), 'collet radius'); assert.deepEqual([shape[0].z, shape[0].top, shape[1].z], [0, 30, 30]); near(shape[1].top, 220, 'to the top', 1.5); near(shape[1].r, Math.hypot(40, 40), 'body radius');
+  const g = holderGeom({ diameter: 6, fluteLength: 18 }, shape);
+  near(g.holderD, 2 * Math.hypot(10, 10), 'the nut replaces the default holder', 0.3); assert.equal(g.steps.length, 2);
+  const own = holderGeom({ diameter: 6, fluteLength: 18, holder: { diameter: 50, length: 60 } }, shape);
+  assert.deepEqual([own.holderD, own.holderL, own.steps[1].z], [50, 60, 60], "a tool's own holder is kept, with the spindle above it");
+  assert.deepEqual(holderGeom({ diameter: 6 }).steps, [{ z: 0, r: 17.5, top: 45 }], 'no CAD machine: as before');
+  const rig = M.buildCadRig(THREE, d, c); assert.equal(rig.spindleShown(), true);
+  rig.refresh(c, { [d.nodes[at('Z Axis:1')].id]: true }); assert.equal(rig.spindleShown(), false);
 }
 
 // ---- edits from the AI are checked
