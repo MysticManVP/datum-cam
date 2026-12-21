@@ -126,6 +126,40 @@ function buildProgram(groups, opts, multi) {
   out(`G90 G94 G17 ${inch ? 'G20' : 'G21'}`);
   let cur = { x: null, y: null, z: null, f: null, g: null };
   const resetCur = () => { cur = { x: null, y: null, z: null, f: null, g: null }; };
+  // Spindle state as the controller sees it: the running speed, or null when it is (or may be) stopped:
+  // at program start, after a tool change and after any pause, where the operator may have stopped it.
+  let spindleRpm = null;
+  const spinWait = Math.max(0, Number(opts.spindleDelay ?? 3) || 0);
+  // Straight up to machine Z zero (the top on a homed machine), X and Y stay where they are.
+  // Marlin has no machine coordinates, so it goes to the safe height instead.
+  let atTop = false; // just retracted: X and Y have not moved since
+  const retractTop = () => {
+    const Z = fmt(((opts.safeZ ?? 10) - wcs[2]) * k, dec);
+    out(P.g53 ? 'G53 G0 Z0' : 'G0 Z' + Z);
+    resetCur();
+    if (!P.g53) { cur.z = Z; cur.g = 'G0'; }
+    atTop = true;
+  };
+  // Before the first cut and after every pause: Z up first, then the spindle, then its spin-up wait.
+  const spindleOn = rpm => {
+    if (spindleRpm === rpm) return;
+    if (spindleRpm === null) retractTop();
+    out(`S${rpm} M3`);
+    if (spinWait > 0) dwellLine(spinWait);
+    spindleRpm = rpm;
+  };
+  // A pause the operator resumes by hand: spindle and coolant off, Z up, then M0 / M1.
+  const pauseLine = code => { out('M5'); out('M9'); retractTop(); spindleRpm = null; out(code); };
+  // Right after retractTop, go over the first point at that
+  // height and only then down to the safe height, so nothing moves sideways near the part.
+  const approach = (mx, my, mz) => {
+    const X = fmt((mx - wcs[0]) * k, dec), Y = fmt((my - wcs[1]) * k, dec);
+    out(`G0 X${X} Y${Y}`);
+    cur.g = 'G0'; cur.x = X; cur.y = Y; atTop = false;
+    const safe = opts.safeZ ?? 10;
+    const Z = fmt((safe - wcs[2]) * k, dec);
+    if (mz < safe && cur.z !== Z) { out(`G0 Z${Z}`); cur.z = Z; }
+  };
   let lastTool = null;
   let curWO = 'G54';
   groups.forEach((grp, gi) => {
@@ -140,6 +174,7 @@ function buildProgram(groups, opts, multi) {
         out('M9');
         out(P.g53 ? 'G53 G0 Z0' : 'G0 Z' + fmt(((opts.safeZ ?? 10) - prevWcs[2]) * k, dec));
         out('M0');
+        spindleRpm = null;
       }
       resetCur();
     }
@@ -150,26 +185,28 @@ function buildProgram(groups, opts, multi) {
     lines.push(cmt(`${op.name} — ${op.type}`));
     if (op.type === 'manual') {
       const p = op.params || {}, kind = p.manualKind, text = String(p.manualText || '').trim();
-      if (kind === 'pause') { if (text) msgLine(text); out('M0'); }
-      else if (kind === 'optional stop') { if (text) msgLine(text); out('M1'); }
+      if (kind === 'pause') { if (text) msgLine(text); pauseLine('M0'); }
+      else if (kind === 'optional stop') { if (text) msgLine(text); pauseLine('M1'); }
       else if (kind === 'message') { if (text) msgLine(text); }
-      else if (kind === 'custom code') { for (const l of String(p.manualText || '').split(/\r?\n/)) { const t = l.trim(); if (t) out(t); } }
+      else if (kind === 'custom code') { for (const l of String(p.manualText || '').split(/\r?\n/)) { const t = l.trim(); if (t) out(t); } spindleRpm = null; } // the code may stop the spindle or pause
       resetCur();
       continue;
     }
     const f = op.feeds || {};
     if (tool && lastTool !== tool.number) {
       out('M5');
+      spindleRpm = null;
       // tool-change mode: 'm6' (controller handles it), 'pause' (M0, re-zero by hand),
       // 'probe' (M0, then measure the new tool with a touch plate). Default follows the post.
       const mode = opts.toolChange === 'probe' ? 'probe' : opts.toolChange === 'pause' ? 'pause' : opts.toolChange === 'm6' && P.toolChange === 'M6' ? 'm6' : (P.toolChange === 'M6' ? 'm6' : 'pause');
       if (lastTool !== null || opts.forceFirstToolChange) {
+        retractTop(); // room to change the bit, and nothing slides sideways near the part
         if (mode === 'm6') { out(`T${tool.number} M6`); if (P.toolLength) out(`G43 H${tool.number}`); }
         else if (mode === 'probe') {
           const pr = { x: 0, y: 0, plate: 15, feed: 100, depth: 30, ...(opts.probe || {}) };
           const probeCmd = ['mach', 'uccnc', 'fanuc', 'haas'].includes(opts.post) ? 'G31' : 'G38.2';
-          out(`G0 Z${fmt((opts.safeZ ?? 10) * k - wcs[2] * k, dec)}`);
           out(`G0 X${fmt(pr.x * k, dec)} Y${fmt(pr.y * k, dec)}`);
+          out(`G0 Z${fmt((opts.safeZ ?? 10) * k - wcs[2] * k, dec)}`);
           lines.push(cmt(`TOOL CHANGE: load T${tool.number} ${tool.name || ''}, put the touch plate under the bit, then press Resume`));
           out('M0');
           out('G91');
@@ -185,8 +222,7 @@ function buildProgram(groups, opts, multi) {
       lastTool = tool.number;
       resetCur();
     }
-    out(`S${Math.round(f.rpm || 10000)} M3`);
-    if (opts.spindleDelay) out(`G4 P${P.dwell === 'ms' || P.dwell === 'ms-marlin' ? Math.round(opts.spindleDelay * 1000) : opts.spindleDelay}`);
+    spindleOn(Math.round(f.rpm || 10000));
     if (f.coolant === 'flood') out('M8'); else if (f.coolant === 'mist' || f.coolant === 'air') out('M7');
     const feedFor = t => t === 1 ? f.feed : t === 2 ? f.plunge : t === 3 ? (f.ramp || f.feed) : null;
     const addF = (parts, feed) => {
@@ -238,6 +274,10 @@ function buildProgram(groups, opts, multi) {
     // its plain moves are just a stand-in for the simulation and would run the tap in twice
     const tapCy = op.type === 'tap' ? (entry.cycle || op.cycle) : null;
     const nMoves = tapCy && tapCy.holes && tapCy.holes.length ? 0 : moves.length;
+    if (atTop) { // after start, a pause or a tool change: over the first point first, then down
+      if (nMoves) { for (let i = 0; i < nMoves; i += 4) if (moves[i] !== 4) { approach(moves[i + 1], moves[i + 2], moves[i + 3]); break; } }
+      else if (tapCy?.holes?.length) { const h = tapCy.holes[0]; approach(h.x, h.y, tapCy.safeZ ?? opts.safeZ ?? 10); }
+    }
     for (let i = 0; i < nMoves; i += 4) {
       const t = moves[i];
       if (t === 4) {
