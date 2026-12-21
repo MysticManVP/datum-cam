@@ -129,7 +129,7 @@ function buildProgram(groups, opts, multi) {
   // Spindle state as the controller sees it: the running speed, or null when it is (or may be) stopped:
   // at program start, after a tool change and after any pause, where the operator may have stopped it.
   let spindleRpm = null;
-  const spinWait = Math.max(0, Number(opts.spindleDelay ?? 3) || 0);
+  const spinWait = Math.max(0, Number(opts.spindleDelay ?? 5) || 0);
   // Straight up to machine Z zero (the top on a homed machine), X and Y stay where they are.
   // Marlin has no machine coordinates, so it goes to the safe height instead.
   let atTop = false; // just retracted: X and Y have not moved since

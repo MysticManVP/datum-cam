@@ -2566,7 +2566,7 @@ function openPostDialog() {
         <label>Output units</label><select id="pUnits"><option ${p.units === 'mm' ? 'selected' : ''}>mm</option><option ${p.units === 'inch' ? 'selected' : ''}>inch</option></select>
         <label>Program name</label><input id="pName" value="${esc(p.programName)}" />
         <label>Program number</label><input id="pNum" value="${esc(p.programNumber)}" />
-        <label>Spindle spin-up dwell (s)</label><input id="pDelay" value="${esc(p.spindleDelay ?? 3)}" />
+        <label>Spindle spin-up dwell (s)</label><input id="pDelay" value="${esc(p.spindleDelay ?? 5)}" />
         <label>Tool changes</label><select id="pTc">${tcOpt('pause', 'Pause, I re-zero Z')}${tcOpt('probe', 'Pause + touch-plate probe')}${tcOpt('split', 'One file per tool')}${tcOpt('m6', 'M6 (controller handles it)')}</select>
       </div>
       <label class="chk" style="padding:6px 0 0"><input type="checkbox" id="pArcs" ${p.arcs !== false ? 'checked' : ''} /> Use arcs (G2/G3) — smoother motion, smaller files</label>
@@ -3109,7 +3109,7 @@ function openSettings(section) {
       <section id="sec-G-code & tool changes"><h5>G-CODE</h5><div class="fields">
         <label>Post processor</label><select data-p="post">${Object.entries(POSTS).map(([k, v]) => opt(k, p.post, v.name)).join('')}</select>
         <label>Units</label><select data-p="units">${opt('mm', p.units)}${opt('inch', p.units)}</select>
-        <label>Spindle spin-up wait</label><div class="unit"><input data-p="spindleDelay" value="${esc(p.spindleDelay ?? 3)}" /><span>s</span></div>
+        <label>Spindle spin-up wait</label><div class="unit"><input data-p="spindleDelay" value="${esc(p.spindleDelay ?? 5)}" /><span>s</span></div>
       </div>
       <h5>TOOL CHANGES</h5><div class="fields">
         <label>How tool changes work</label><select data-s="toolChange">${opt('pause', s.toolChange, 'Pause and wait (re-zero Z yourself)')}${opt('probe', s.toolChange, 'Pause, then probe Z with a touch plate')}${opt('split', s.toolChange, 'One file per tool')}${opt('m6', s.toolChange, 'Send M6 (automatic / controller-managed)')}</select>
