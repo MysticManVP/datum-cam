@@ -18,6 +18,9 @@
 // opts: { zmin, zmax, threshold, minWall, minLength=3, minSegments=6, maxStd=0.15, offX, offY, boundary=true,
 //         bottom=true, maxSegments=250000, smooth=6 }
 
+// Lookup table kept between calls (it is as big as the grid): only the entries used are cleared again.
+let table = new Int32Array(0);
+
 export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
   let zmin = opts.zmin, zmax = opts.zmax;
   if (zmin === undefined || zmax === undefined) {
@@ -45,7 +48,8 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
   const solid = k => h[k] > zmin + 1e-3;
 
   // ---- interior wall rims
-  const cidx = new Int32Array(2 * nx * ny).fill(-1); // grid edge -> crossing
+  if (table.length < 2 * nx * ny) table = new Int32Array(2 * nx * ny).fill(-1);
+  const cidx = table, keys = []; // grid edge -> crossing
   const CX = [], CY = [], CZH = [], CWH = [], N0 = [], N1 = [];
   const cross = (key, ia, ja, ib, jb) => {
     let c = cidx[key];
@@ -68,7 +72,7 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
     if (da && !db) { x = xa; y = ya; } else if (db && !da) { x = xb; y = yb; } else { x = 0.5 * (xa + xb); y = 0.5 * (ya + yb); }
     const zh = ha >= hb ? ha : hb;
     // a rim below higher ground within reach is a terrace, not a rim: wall height 0
-    c = CX.length; cidx[key] = c;
+    c = CX.length; cidx[key] = c; keys.push(key);
     CX.push(x); CY.push(y); CZH.push(ha >= hb ? ha : hb); CWH.push(top - zh > 0.3 ? 0 : zh - low); N0.push(-1); N1.push(-1);
     return c;
   };
@@ -76,7 +80,8 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
   const E = [0, 0, 0, 0];
   for (let j = 0; j < ny - 1; j++) {
     for (let i = 0; i < nx - 1; i++) {
-      const ka = j * nx + i, kd = ka + nx;
+      const ka = j * nx + i, kd = ka + nx, h0 = h[ka];
+      if (h[ka + 1] === h0 && h[kd] === h0 && h[kd + 1] === h0) continue; // flat: nothing to draw
       const a = H(ka), b = H(ka + 1), c = H(kd + 1), d = H(kd);
       const f0 = Math.abs(a - b) > thr, f1 = Math.abs(b - c) > thr, f2 = Math.abs(c - d) > thr, f3 = Math.abs(d - a) > thr;
       const cnt = (f0 ? 1 : 0) + (f1 ? 1 : 0) + (f2 ? 1 : 0) + (f3 ? 1 : 0);
@@ -91,6 +96,7 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
       else { link(E[0], E[1]); link(E[2], E[3]); }           // saddle: isolate the high corners b and d
     }
   }
+  for (const key of keys) cidx[key] = -1;
   {
     const nc = CX.length, seen = new Uint8Array(nc), chain = [];
     const emitChain = closed => {

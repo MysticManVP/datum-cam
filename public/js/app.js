@@ -5,15 +5,15 @@ import { OPS, GROUPS, opDefaults, HELP } from './ops.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DEFAULT_TOOLS, TOOL_TYPES, MATERIALS, RIGIDITY, calcFeeds, clampFeeds, toolLabel, holderGeom, DEFAULT_HOLDER } from './tools.js';
 import { POSTS, postProcess, estimateTime, bounds as moveBounds } from './post.js';
-import { StockSim, Timeline, COMPARE_LEGEND } from './sim.js';
-import { requireComplete, sweptBox, inspectMotion, travelCheck } from './checks.js';
+import { StockView, SimClient, COMPARE_LEGEND } from './sim.js';
+import { Timeline } from './cam/stockcore.js';
+import { requireComplete, inspectMotion, travelCheck } from './checks.js';
 import { threadForHole } from './cam/threads.js';
 import { cleanProject, cleanTool, cleanName, cleanFeeds } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial } from './strategylab.js';
 import { stockReplay } from './replay.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
 import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machinePhotoPrompt, machineWizardPrompt, planPrompt, chatPrompt, fixPrompt } from './ai.js';
-import { buildHeightmap, sample, NEG } from './cam/field.js';
 import { icon } from './icons.js';
 import * as store from './store.js';
 import * as nc from './ncsender.js';
@@ -22,8 +22,8 @@ import { initUpdater } from './updater.js';
 import { buildMachine, normalizeSpec, specFromNumbers, envelopeOf, gantryClearanceIssue } from './machinemodel.js';
 import { buildCadRig, machineNumbers, setTravel, spindleShape, validCadConfig } from './machinecad.js';
 import { openWizard, isWizardFile } from './machinewizard.js';
-import { leftoverReport } from './cam/leftover.js';
 import * as postMod from './post.js';
+import { perTool, operationFiles, runSheet, slug, toolSlug } from './fileset.js';
 import { TEMPLATE_FORMAT, findMatchingTool, resetPartParams, makeTemplate, validateTemplate } from './templates.js';
 import { sliceAbove, offsetRegion, SCALE as SLICE_SCALE } from './cam/slice.js';
 
@@ -118,7 +118,7 @@ function busy(text) {
 }
 const AI_NAMES = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Gemini' };
 const CLI_NAMES = { claude: 'Claude Code CLI', codex: 'Codex CLI', gemini: 'Antigravity CLI' };
-const MODEL_EXAMPLES = { claude: 'claude-opus-5-5', codex: 'gpt-6.2-sol', gemini: 'gemini-3-pro' };
+const MODEL_EXAMPLES = { claude: 'claude-opus-5-6', codex: 'gpt-6.2-sol', gemini: 'gemini-3-pro' };
 const providerName = () => `${AI_NAMES[state.provider] || 'Claude'} (${CLI_NAMES[state.provider] || 'Claude Code CLI'})`;
 const toolById = id => state.tools.find(t => t.id === id);
 const opById = id => state.ops.find(o => o.id === id);
@@ -486,7 +486,7 @@ const RIBBON_TABS = {
     { label: '3D', ops: ['adaptive', 'steepShallow', 'parallel', 'scallop', 'contour'], more: '3D' },
     { label: 'AI', items: [{ icon: 'ai', text: 'AI Toolpaths', ai: true, act: () => openPlanDialog() }, { icon: 'chat', text: 'Assistant', ai: true, act: () => toggleChat() }] },
     { label: 'Templates', items: [{ icon: 'save', text: 'Save as template…', act: () => openSaveTemplate() }, { icon: 'copy', text: 'Apply template…', act: e => templateMenu(e.currentTarget) }, { icon: 'gear', text: 'Manage templates…', act: () => openManageTemplates() }] },
-    { label: 'Actions', items: [{ icon: 'generate', text: 'Generate', act: () => generateAll() }, { icon: 'spark', text: 'Smart order', act: () => smartOrderNow() }, { icon: 'simulate', text: 'Simulate All', act: () => startSim() }, { icon: 'post', text: 'Post', act: () => openPostDialog() }] },
+    { label: 'Actions', items: [{ icon: 'generate', text: 'Generate', act: () => generateAll() }, { icon: 'spark', text: 'Smart order', act: () => smartOrderNow() }, { icon: 'check', text: 'Results', act: () => showResult() }, { icon: 'simulate', text: 'Simulate All', act: () => startSim() }, { icon: 'post', text: 'Post', act: () => openPostDialog() }] },
   ],
   Jobs: [
     { label: 'Setup', items: [{ icon: 'flip', text: 'Flipped setup', act: () => openFlipJob() }, { icon: 'nest', text: 'Nest', act: () => openNesting() }, { icon: 'clamp', text: 'Clamp / keep-out', act: () => addFixture() }] },
@@ -498,7 +498,7 @@ const RIBBON_TABS = {
   ],
   Manage: [
     { label: 'Library', items: [{ icon: 'tools', text: 'Tools', act: () => openToolDialog() }, { icon: 'machine', text: 'Machine', act: () => openMachineDialog() }] },
-    { label: 'Output', items: [{ icon: 'simulate', text: 'Simulate All', act: () => startSim() }, { icon: 'post', text: 'Post', act: () => openPostDialog() }] },
+    { label: 'Output', items: [{ icon: 'check', text: 'Results', act: () => showResult() }, { icon: 'simulate', text: 'Simulate All', act: () => startSim() }, { icon: 'post', text: 'Post', act: () => openPostDialog() }] },
     { label: 'Templates', items: [{ icon: 'save', text: 'Save as template…', act: () => openSaveTemplate() }, { icon: 'copy', text: 'Apply template…', act: e => templateMenu(e.currentTarget) }, { icon: 'gear', text: 'Manage templates…', act: () => openManageTemplates() }] },
     { label: 'Project', items: [{ icon: 'save', text: 'Save file', act: () => $('#btnSaveProject').click() }, { icon: 'folder', text: 'Open file', act: () => $('#btnOpenProject').click() }, { icon: 'download', text: 'Export all', act: () => exportAllProjects() }] },
     { label: 'App', items: [{ icon: 'gear', text: 'Settings', act: () => openSettings() }, { icon: 'chat', text: 'Shortcuts', act: () => showShortcuts() }] },
@@ -637,7 +637,11 @@ function renderTree() {
   }
   const tot = totalTime();
   t.insertAdjacentHTML('beforeend', `<div class="section ops-head"><span>OPERATIONS${multi ? ' · ' + esc(activeSetup()?.name || '') : ''} (${state.ops.length})</span>${tot.ops ? `<span class="ct" title="Total machining time for all operations">⏱ ${fmtTime(tot.seconds)}</span>` : ''}</div>`);
-  if (tot.ops) { const b = document.createElement('button'); b.className = 'cta'; b.innerHTML = icon('simulate', 15) + 'Simulate all operations'; b.onclick = () => startSim(); t.appendChild(b); }
+  if (tot.ops) {
+    const cta = (ic, text, title, act) => { const b = document.createElement('button'); b.className = 'cta'; b.innerHTML = icon(ic, 15) + text; b.title = title; b.onclick = act; t.appendChild(b); };
+    cta('check', 'See the finished result', 'The finished stock and any problems, without playing the simulation (R)', () => showResult());
+    cta('simulate', 'Simulate all operations', 'Watch the job being cut (S)', () => startSim());
+  }
   if (!state.ops.length) t.insertAdjacentHTML('beforeend', '<div class="empty">Add toolpaths from the ribbon, or let AI Plan build them.</div>');
   state.ops.forEach((op, i) => {
     const tool = toolById(op.toolId);
@@ -768,8 +772,8 @@ function renderOpProps(P, op) {
   const ss_ = P.querySelector('#setStick'); if (ss_) ss_.onclick = () => setStickout(tool, Math.ceil(needS + 2));
   if (P.querySelector('#genOne')) P.querySelector('#genOne').onclick = async () => {
     const b = P.querySelector('#genOne'); b.disabled = true; b.innerHTML = '<span class="spinner"></span>Generating…';
-    stopSim();
     await generateOp(op);
+    if (state.ops.every(o => o.visible === false || usableForPost(o))) autoResult();
     if (op.status === 'ok' && op.stats) toast(`✓ ${op.name} regenerated · ${op.stats.moves.toLocaleString()} moves · ${fmtTime(op.stats.seconds)}`, 'ok');
   };
   if (P.querySelector('#simOne')) P.querySelector('#simOne').onclick = () => startSim([op]);
@@ -1360,7 +1364,8 @@ async function generateAll(panel, { cache = null } = {}) {
   const total = totalTime();
   if (own) {
     if (panel.cancelled) { panel.close(); toast('Stopped — some toolpaths were not generated', 'warn'); }
-    else panel.finish(`All toolpaths ready · total cycle time ${fmtTime(total.seconds)}`, [['Simulate all', () => startSim(), true]]);
+    else if (state.settings.autoResult === false) panel.finish(`All toolpaths ready · total cycle time ${fmtTime(total.seconds)}`, [['Simulate all', () => startSim()], ['See the result', () => showResult(), true]]);
+    else { panel.close(); toast(`All toolpaths ready · total cycle time ${fmtTime(total.seconds)}`, 'ok'); autoResult(); }
   }
   return total;
 }
@@ -1447,69 +1452,200 @@ function clearanceIssue() {
 }
 
 // ------------------------------------------------------------------ simulation
-let sim = null;
-// trial: simulate off screen with no 3D stock (Strategy Lab); the caller steps it with advanceSim.
-function startSim(only, trial = false) {
-  const usable = o => o.status === 'ok' && o.moves?.length && o.visible !== false;
-  const list = (only || state.ops).filter(usable);
+// The worker cuts the whole job first, so the finished stock and every problem are there straight away ("results").
+// Playing it back is optional and only for looking: it never changes the findings.
+let sim = null; // { key, only, entries, stamp, view, total, report, mode: 'result' | 'play', ready, … }
+const simClient = new SimClient();
+const simUsable = o => o.status === 'ok' && o.moves?.length && o.visible !== false;
+const simPaths = { result: false, play: true }; // toolpath lines hide the finished surface, so results start without them
+
+function simJob(list, extra = {}) {
+  const entry = o => ({ op: { id: o.id, type: o.type, name: o.name }, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds });
+  return { stock: stockBox(), entries: list.map(entry), rapid: state.machine.limits.rapid, fixtures: fixtureBoxes(), spindle: spindleOf(), ...extra };
+}
+const simList = only => (only ? only.map(opById).filter(Boolean) : state.ops).filter(simUsable);
+const simKey = only => JSON.stringify([only, revision(state, visibleOps())]);
+
+const startSim = only => openSim(only, 'play');
+const showResult = only => openSim(only, 'result');
+
+// only: simulate just these operations, starting from the stock left by the ones before them.
+async function openSim(only, mode) {
+  const ids = only ? only.map(o => o.id) : null, list = simList(ids);
   if (!list.length) return toast('Generate toolpaths first', 'warn');
-  stopSim(); if (movePartOn) setMovePart(false);
-  const sb = stockBox();
-  const entries = list.map(o => ({ op: o, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds }));
-  const tl = new Timeline(entries, state.machine.limits.rapid);
-  const ss = new StockSim(sb, trial ? 600000 : 2000000, trial); // Strategy Lab compares on a ~2x coarser grid (4x faster)
-  // simulating a later operation: start from the stock left by all operations before it
-  if (only) {
-    const first = state.ops.indexOf(list[0]);
-    const before = state.ops.slice(0, first).filter(usable);
-    for (const o of before) {
-      ss.setTool(toolById(o.toolId));
-      const m = o.moves; let prev = null;
-      for (let i = 0; i < m.length; i += 4) {
-        if (m[i] === 4) continue;
-        const p = [m[i + 1], m[i + 2], m[i + 3]];
-        if (prev && m[i] !== 0) ss.segment(prev, p);
-        prev = p;
-      }
-    }
-    ss.snapshot();
-    if (before.length) toast(`Starting from the stock left by ${before.length} earlier operation(s)`);
+  if (movePartOn) setMovePart(false);
+  const key = simKey(ids);
+  if (sim?.key === key) { // already worked out (or on its way)
+    sim.mode = mode;
+    if (sim.ready) mode === 'play' ? playSim(0) : simResult();
+    return;
   }
-  // part heights for gouge highlighting
-  const Hp = buildHeightmap(state.part.geometry.attributes.position.array, { xmin: sb.xmin - 1, ymin: sb.ymin - 1, xmax: sb.xmax + 1, ymax: sb.ymax + 1 }, Math.max(0.1, ss.rx));
-  // part height under each simulation cell, as the minimum within ~0.4 mm: small sideways
-  // differences at vertical walls (mesh facets, grid steps) are not reported as gouges
-  const raw = new Float32Array(ss.nx * ss.ny);
-  for (let j = 0; j < ss.ny; j++) for (let i = 0; i < ss.nx; i++) { const v = sample(Hp, sb.xmin + i * ss.rx, sb.ymin + j * ss.ry); raw[j * ss.nx + i] = v <= NEG ? -Infinity : v; }
-  const rad = Math.max(2, Math.ceil(0.4 / Math.min(ss.rx, ss.ry)));
-  const tmp = new Float32Array(raw.length), partZ = new Float32Array(raw.length);
-  for (let j = 0; j < ss.ny; j++) for (let i = 0; i < ss.nx; i++) { let m = Infinity; for (let d = -rad; d <= rad; d++) { const ii = i + d; if (ii >= 0 && ii < ss.nx) m = Math.min(m, raw[j * ss.nx + ii]); } tmp[j * ss.nx + i] = m; }
-  for (let j = 0; j < ss.ny; j++) for (let i = 0; i < ss.nx; i++) { let m = Infinity; for (let d = -rad; d <= rad; d++) { const jj = j + d; if (jj >= 0 && jj < ss.ny) m = Math.min(m, tmp[jj * ss.nx + i]); } partZ[j * ss.nx + i] = m; }
-  setCompareUi(false);
-  // a whole-job simulation is stamped so its result can be kept for Job review (see finishSimReport)
-  const stamp = only ? null : revision(state, visibleOps());
-  sim = { tl, ss, t: 0, idx: 0, playing: true, ei: -1, partZ, partRaw: raw, partRes: Hp.res, gouge: 0, fx: fixtureBoxes(), clamps: [], holder: [], shank: [], seen: new Set(), stamp };
-  if (trial) { sim.trial = true; sim.playing = false; return; }
-  viewer.setSimMesh(state.view.stock ? ss.group : null);
-  $('#simbar').classList.add('on');
-  state._viewBefore = { part: state.view.part, stock: state.view.stock };
-  state.view.part = false; refreshScene();
-  viewer.setSimMesh(ss.group);
-  $('#simPlay').innerHTML = icon('pause');
-  status(`Simulating ${list.length} operation(s) · ${fmtTime(tl.total)}`);
-  $('#simTitle').textContent = only ? `Simulating: ${list.map(o => o.name).join(', ')}` : `Simulating all ${list.length} operations`;
-  let last = performance.now();
-  const tick = now => {
-    if (!sim) return;
-    const dt = (now - last) / 1000; last = now;
-    if (sim.playing) {
-      sim.t = Math.min(tl.total, sim.t + dt * Number($('#simSpeed').value));
-      advanceSim(sim.t);
-      if (sim.t >= tl.total) { sim.playing = false; $('#simPlay').innerHTML = icon('simulate'); finishSimReport(); }
-    }
-    sim.raf = requestAnimationFrame(tick);
+  const before = ids ? state.ops.slice(0, state.ops.indexOf(list[0])).filter(simUsable) : [];
+  const memory = Math.min(8, navigator.deviceMemory || 4) * 24e6; // for checkpoints, which make scrubbing quick
+  const job = simJob(list, { before: before.map(o => ({ tool: toolById(o.toolId), moves: o.moves })), maxCells: 2000000, memory });
+  // the previous stock stays on screen until the new one is ready
+  const mine = sim = {
+    key, only: ids, entries: job.entries, stock: job.stock, mode, ready: false, view: sim?.view || null, raf: sim?.raf || 0,
+    stamp: ids ? null : revision(state, visibleOps()), names: list.map(o => o.name).join(', '), before: before.length,
+    total: 0, playing: false, compare: true, queue: [], shown: { t: 0, seq: 0 }, ei: -1, n: 0,
   };
+  $('#simbar').classList.add('on'); simBusy(0);
+  if (!sim.view) { viewer.setTool(job.entries[0].tool, spindleOf()); viewer.warm(StockView.sample(), viewer.toolObj); }
+  try {
+    const r = await simClient.run(job, state.part.geometry.attributes.position.array, modelVersion, { view: true, compare: mode === 'result', progress: simBusy });
+    if (sim !== mine) return;
+    for (const h of r.report.holder) h.tool = toolById(h.tool.id) || h.tool;
+    Object.assign(mine, { report: r.report, total: r.total, compare: mode === 'result' });
+    saveReport(mine.stamp, r.report);
+  } catch (e) {
+    if (e.cancelled || sim !== mine) return;
+    stopSim(); toast('The simulation failed: ' + e.message, 'err');
+  }
+}
+function simBusy(fraction) { simBar(`${sim?.view ? 'Updating' : 'Working out'} the result… ${Math.round(fraction * 100)}%`, true); }
+function simBar(title, busy) {
+  $('#simTitle').textContent = title; $('#simTitle').title = title;
+  $('#simbar').classList.toggle('busy', busy);
+  $('#simbar').querySelectorAll('button:not(#simClose), input, select').forEach(e => { e.disabled = busy; });
+}
+simClient.onPatch = p => {
+  if (!sim) return;
+  if (!sim.ready) simReady(p);
+  else if (p.n < sim.n) return; // asked for before the last jump
+  else if (p.n > 0 && p.n === sim.jump?.n) simLanded(p);
+  else { sim.asked--; sim.queue.push(p); }
+};
+
+// The finished stock arrived: swap it in for whatever was there.
+function simReady(p) {
+  const old = sim.view, first = !state._viewBefore;
+  sim.view = new StockView(sim.stock); sim.view.apply(p);
+  Object.assign(sim, { ready: true, shown: p, ei: -1 });
+  if (first) state._viewBefore = { part: state.view.part, stock: state.view.stock, paths: state.view.paths };
+  state.view.part = false; refreshScene();
+  $('#simStock').checked = true;
+  viewer.setSimMesh(sim.view.group); old?.dispose();
+  simBar('', false); simFindings();
+  if (sim.before) toast(`Starting from the stock left by ${sim.before} earlier operation(s)`);
+  cancelAnimationFrame(sim.raf);
+  let last = performance.now();
+  const tick = now => { if (!sim) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); last = now; if (sim.playing) simStep(dt); if (sim) sim.raf = requestAnimationFrame(tick); };
   sim.raf = requestAnimationFrame(tick);
+  if (sim.mode === 'play') playSim(0); else simResult();
+}
+
+// ---- moving through time. Jumping (slider, results, start) shows one moment; playing asks the worker for the next few
+// frames ahead of time, so an occasional slow one doesn't show.
+function simJump(t, then) {
+  sim.playing = false; sim.queue = []; sim.asked = 0;
+  if (sim.jump) { sim.jump.t = t; sim.jump.then = then; return simChrome(); } // one at a time: goes on to the latest place asked for
+  sim.jump = { t, then };
+  simAsk(); simChrome();
+}
+function simAsk() {
+  const j = sim.jump; j.n = ++sim.n; j.asked = j.t; j.compare = sim.compare;
+  simClient.seek(j.t, { n: j.n, ms: 120, applied: sim.shown.seq, edges: 'now', compare: sim.compare });
+}
+function simLanded(p) {
+  const j = sim.jump;
+  simShow([p]);
+  if (j.t !== j.asked || j.compare !== sim.compare || p.t < Math.min(j.t, sim.total) - 1e-6) return simAsk(); // not there yet, or a newer target
+  sim.jump = null; simChrome(); j.then?.();
+}
+function simStep(dt) {
+  const speed = Number($('#simSpeed').value), step = Math.max(1 / 60, Math.min(1 / 20, dt)) * speed;
+  const reached = () => (sim.queue.at(-1) || sim.shown).t;
+  while (sim.asked + sim.queue.length < 6 && (sim.target < sim.total || (!sim.asked && reached() < sim.total))) {
+    sim.target = Math.min(sim.total, sim.target + step); sim.asked++;
+    simClient.seek(sim.target, { n: sim.n, ms: 40, compare: sim.compare });
+  }
+  sim.clock = Math.min(sim.clock + dt * speed, reached());
+  let n = 0;
+  while (n < sim.queue.length && sim.queue[n].t <= sim.clock + 1e-9) n++;
+  if (n) simShow(sim.queue.splice(0, n));
+  viewer.animating();
+  if (sim.shown.t >= sim.total - 1e-6) simFinished();
+}
+// Draw patches in order; of a chunk that is in several, only the last one matters.
+function simShow(patches) {
+  const last = patches.at(-1), chunks = new Map(); let walls = null, edges = null;
+  for (const p of patches) { for (const c of p.chunks) chunks.set(`${c.a},${c.b}`, c); walls = p.walls || walls; edges = p.edges || edges; }
+  sim.view.apply({ chunks: [...chunks.values()], walls, edges });
+  sim.shown = { t: last.t, seq: last.seq, tool: last.tool };
+  viewer.invalidate();
+  const at = last.tool, e = sim.entries[at?.ei];
+  if (e && (sim.mode === 'play')) {
+    if (at.ei !== sim.ei) { sim.ei = at.ei; viewer.setTool(e.tool, spindleOf()); }
+    simMove(at.p);
+    status(`Simulating: ${e.op.name} · T${e.tool.number}`);
+  }
+  if (!sim.jump || !sim.dragging) $('#simSlider').value = Math.round(1000 * last.t / Math.max(1e-9, sim.total));
+  $('#simTime').textContent = `${fmtTime(last.t)} / ${fmtTime(sim.total)}`;
+}
+function playSim(from) {
+  Object.assign(sim, { mode: 'play', compare: from === 0 ? false : sim.compare });
+  setSimPaths(); setCompareUi();
+  simJump(from, () => { Object.assign(sim, { playing: true, clock: sim.shown.t, target: sim.shown.t, asked: 0 }); simChrome(); });
+}
+// Straight to the finished stock, coloured by how far it is from the part.
+function simResult() {
+  sim.mode = 'result'; sim.compare = true;
+  setSimPaths(); setCompareUi();
+  viewer.hideTool(); viewer.parkMachine(); sim.ei = -1;
+  simJump(sim.total);
+  status('Ready');
+}
+function simFinished() {
+  const { gouges, leftover: l } = sim.report;
+  const bad = gouges.size || l.walls.maxMm > 0.05 || l.floors.maxMm > 0.05;
+  if (bad) { sim.compare = true; setCompareUi(); }
+  simJump(sim.total);
+  showSimReport(sim.report);
+}
+function simChrome() {
+  if (!sim?.ready) return;
+  $('#simPlay').innerHTML = icon(sim.playing ? 'pause' : 'simulate');
+  $('#simResult').classList.toggle('on', sim.mode === 'result');
+  const what = sim.only ? sim.names : 'all operations';
+  simBar(sim.mode === 'result' ? `Result: ${what}` : `Simulating: ${what}`, false);
+}
+function setSimPaths() {
+  const on = simPaths[sim.mode];
+  $('#simPaths').checked = on; state.view.paths = on; viewer.setAllToolpathsVisible(on); renderViewToggles();
+}
+// How many problems there are, as a button that opens the report.
+function simFindings() {
+  const items = simProblems(sim.report), n = items.length, b = $('#simFound'), bad = items.some(i => i.kind === 'bad');
+  b.textContent = !n ? 'No problems' : bad ? `${n} problem${n > 1 ? 's' : ''}` : `${n} to check`; // (such as material left by a job that isn't finished yet)
+  b.className = !n ? 'ok' : bad ? 'bad' : 'warn';
+}
+function stopSim() {
+  if (!sim) return;
+  cancelAnimationFrame(sim.raf);
+  const { view } = sim;
+  sim = null; simClient.cancel();
+  viewer.setSimMesh(null); view?.dispose(); viewer.hideTool(); viewer.parkMachine();
+  $('#simbar').classList.remove('on'); $('#cmpLegend')?.classList.add('hidden');
+  if (state._viewBefore) { Object.assign(state.view, state._viewBefore); state._viewBefore = null; refreshScene(); }
+}
+// The job changed while its result was on screen: work it out again, or close it if there is nothing left to show.
+let simStaleT = null;
+function simFollowEdits() {
+  clearTimeout(simStaleT);
+  if (!sim || planInProgress) return;
+  simStaleT = setTimeout(() => {
+    if (!sim || planInProgress || sim.key === simKey(sim.only)) return;
+    if (state.ops.some(o => o.visible !== false && !toolless(o) && ['running', 'pending', 'fixing'].includes(o.status))) { // comes back here once generated
+      if (sim.ready) { if (sim.playing) simJump(sim.clock); $('#simTitle').textContent = 'Out of date: toolpaths changed'; }
+      return;
+    }
+    const list = simList(sim.only);
+    if (list.length) openSim(sim.only ? list : null, 'result'); else stopSim();
+  }, 300);
+}
+// After generating: show the finished stock without being asked (Settings → General can turn this off).
+function autoResult() {
+  if (state.settings.autoResult !== false && !planInProgress && !wizard && state.ops.some(simUsable)) showResult();
 }
 const spindleOf = () => { // the real collet nut and spindle of a CAD machine (null: use the tool's holder)
   if (!useCadModel()) return null;
@@ -1522,138 +1658,38 @@ let spindleCache = {};
 function simMove(p) {
   viewer.moveTool(p[0], p[1], p[2]);
   if (useSimpleModel() || useCadModel()) {
-    const o = machineOffset(), tool = useCadModel() && sim?.tl.entries[sim.ei]?.tool;
+    const o = machineOffset(), tool = useCadModel() && sim?.entries[sim.ei]?.tool;
     viewer.poseMachine(p[0] - o.x, p[1] - o.y, p[2] - o.z, tool ? holderGeom(tool).stickout : undefined);
   }
 }
-function advanceSim(t) {
-  const { tl, ss } = sim;
-  if (t < sim.tDone) { // scrubbed back: replay from the start and forget findings from the part not yet replayed
-    ss.reset(); sim.idx = 0; sim.ei = -1;
-    sim.seen.clear(); sim.clamps = []; sim.holder = []; sim.shank = [];
-  }
-  const end = tl.indexAt(t);
-  let budget = sim.trial ? 40000 : 400000; // off screen: steps small enough to keep the task panel responsive
-  while (sim.idx <= end && sim.idx < tl.segs.length && budget-- > 0) {
-    const s = tl.segs[sim.idx];
-    if (s.ei !== sim.ei) { sim.ei = s.ei; ss.cur = s.ei; ss.setTool(tl.entries[s.ei].tool); if (!sim.trial) viewer.setTool(tl.entries[s.ei].tool, spindleOf()); }
-    if (s.dwell) { sim.idx++; continue; }
-    if (sim.idx === end && t < s.t1) {
-      const f = (t - s.t0) / Math.max(1e-9, s.t1 - s.t0);
-      const p = [s.a[0] + (s.b[0] - s.a[0]) * f, s.a[1] + (s.b[1] - s.a[1]) * f, s.a[2] + (s.b[2] - s.a[2]) * f];
-      if (s.cut) ss.segment(s.a, p);
-      simMove(p);
-      break;
-    }
-    if (s.cut) ss.segment(s.a, s.b);
-    simChecks(s, tl.entries[s.ei]); // rapids too: a rapid through a clamp is the worst crash
-    if (!sim.trial) simMove(s.b);
-    sim.idx++;
-  }
-  sim.tDone = t;
-  if (sim.trial) return;
-  ss.sync(simPartZ);
-  $('#simSlider').value = Math.round(1000 * t / Math.max(1e-9, tl.total));
-  $('#simTime').textContent = `${fmtTime(t)} / ${fmtTime(tl.total)}`;
-  const e = tl.entries[sim.ei];
-  if (e) status(`Simulating: ${e.op.name} · T${e.tool.number}`);
+// Keep a whole-job result for Job review, if the job is still the one that was simulated.
+function saveReport(stamp, r) {
+  if (!stamp || stamp !== revision(state, visibleOps())) return;
+  reports.set(state.activeSetup, {
+    stamp, timing: r.timing, gouges: r.gouges.size, fixtures: r.clamps.length, holders: r.holder.length, shanks: r.shank.length,
+    wall: r.leftover.walls.maxMm, floor: r.leftover.floors.maxMm, resolution: r.resolution,
+    findings: [...r.gouges, ...r.clamps, ...r.shank, ...r.holder.map(({ tool, ...h }) => h)].slice(0, 30),
+  });
+  refreshReview();
 }
-// Collision checks while simulating: clamps / keep-out zones, and the holder / shank against the live stock and clamps.
-function simChecks(s, e) {
-  const tool = e.tool; if (!tool) return;
-  const R = tool.diameter / 2, [x, y, z] = s.b;
-  for (const f of sim.fx) {
-    const at = sweptBox(s.a, s.b, f, R); // anywhere along the move, not just where it ends
-    if (at === null) continue;
-    const key = `c${e.op.id}${f.name}`;
-    if (sim.seen.has(key)) continue;
-    sim.seen.add(key);
-    const [hx, hy, hz] = [0, 1, 2].map(i => s.a[i] + at * (s.b[i] - s.a[i]));
-    sim.clamps.push({ opId: e.op.id, name: f.name, t: s.t0 + at * (s.t1 - s.t0), x: hx, y: hy, z: hz });
-  }
-  const g = holderGeom(tool, spindleOf());
-  const ring = (r, f) => {
-    let m = f(x, y);
-    const n = Math.max(8, Math.ceil(r)); // samples at most ~6 mm apart around a wide spindle
-    for (let k = 0; k < n; k++) { const a = k * 2 * Math.PI / n; m = Math.max(m, f(x + r * Math.cos(a), y + r * Math.sin(a))); }
-    return m;
-  };
-  const hAt = (px, py) => { const v = sim.ss.heightAt(px, py); return Number.isFinite(v) ? v : -Infinity; };
-  let hit = null;
-  for (const p of g.steps) { // the collet nut or holder first, then the wider spindle above it
-    const face = g.stickout + p.z, top = g.stickout + p.top;
-    if (z + face - 0.5 < sim.ss.stock.zmax) { const m = ring(p.r, hAt); if (m > z + face - 0.5) hit = { max: m - p.z }; }
-    // against clamps, along the whole move: this step spans tip Z + face (less 0.5) up to its top
-    if (!hit) for (const f of sim.fx) if (sweptBox(s.a, s.b, f, p.r, f.zbot - top, f.ztop - face + 0.5) !== null) { hit = { max: f.ztop - p.z, clamp: f.name }; break; }
-    if (hit) break;
-  }
-  if (hit) {
-    const key = `h${e.op.id}`;
-    if (!sim.seen.has(key)) { sim.seen.add(key); sim.holder.push({ opId: e.op.id, t: s.t1, x, y, needed: Math.ceil(hit.max - z + 2), clamp: hit.clamp, tool }); }
-    return;
-  }
-  // shank band (above the flutes, below the holder): only matters when the shank is fatter than the cutter
-  if (g.shankD > tool.diameter + 0.01 && g.shankLength > 0.5) {
-    const m = ring(g.shankD / 2, hAt);
-    if (m > z + g.fluteLength + 0.5 && m - z > g.fluteLength + 0.5) {
-      const key = `s${e.op.id}`;
-      if (!sim.seen.has(key)) { sim.seen.add(key); sim.shank.push({ opId: e.op.id, t: s.t1, depth: m - z, flute: g.fluteLength }); }
-    }
-  }
-}
-const INTENDED_CUT = new Set(['chamfer2d', 'engrave', 'vcarve', 'trace', 'slot', 'project', 'thread', 'drill', 'spot', 'bore', 'circular']);
-const intendedCell = k => { const ei = sim.ss.owner[k]; return ei >= 0 && INTENDED_CUT.has(sim.tl.entries[ei]?.op.type); };
-function finishSimReport() {
-  const { ss, partZ, tl } = sim;
-  const gouges = new Map();
-  for (let k = 0; k < ss.h.length; k++) {
-    const d = partZ[k] - ss.h[k];
-    if (d <= 0.08) continue;
-    const ei = ss.owner[k]; if (ei < 0) continue;
-    const op = tl.entries[ei].op;
-    if (INTENDED_CUT.has(op.type)) continue; // chamfers, engraving, V-carving, threads cut into the part on purpose
-    const g = gouges.get(op.id) || { cells: 0, depth: 0, x: 0, y: 0, t: tl.segs.find(sg => sg.ei === ei)?.t0 ?? 0 };
-    g.cells++;
-    if (d > g.depth) { g.depth = d; g.x = ss.stock.xmin + (k % ss.nx) * ss.rx; g.y = ss.stock.ymin + Math.floor(k / ss.nx) * ss.ry; }
-    gouges.set(op.id, g);
-  }
-  // ignore single-cell specks (grid noise along sharp edges)
-  for (const [id, g] of gouges) if (g.cells < 3 && g.depth < 0.3) gouges.delete(id);
-  // material still standing above the finished part (walls / floors), shown amber on the stock
-  // true part heights here (partZ is shrunk 0.4 mm for gouge tolerance and would read wall tops as leftover)
-  const left = leftoverReport({ h: ss.h, partZ: sim.partRaw, nx: ss.nx, ny: ss.ny, res: ss.res, edge: Math.max(ss.rx, sim.partRes || 0), intended: intendedCell });
-  sim.leftover = left;
-  const bad = left.walls.maxMm > 0.05 || left.floors.maxMm > 0.05;
-  ss.leftMask = left.mask;
-  if (sim.stamp && sim.stamp === revision(state, visibleOps())) { // still the same job: keep the result for Job review
-    const timing = { cut: 0, rapid: 0, dwell: 0 };
-    for (const sg of tl.segs) timing[sg.dwell ? 'dwell' : sg.cut ? 'cut' : 'rapid'] += sg.t1 - sg.t0;
-    reports.set(state.activeSetup, {
-      stamp: sim.stamp, timing, gouges: gouges.size, fixtures: sim.clamps.length, holders: sim.holder.length, shanks: sim.shank.length,
-      wall: left.walls.maxMm, floor: left.floors.maxMm, resolution: ss.res,
-      findings: [...gouges, ...sim.clamps, ...sim.shank, ...sim.holder.map(({ tool, ...h }) => h)].slice(0, 30),
-    });
-    refreshReview();
-  }
-  if (sim.trial) return;
-  if (bad || gouges.size) setCompareUi(true);
-  showSimReport({ gouges, clamps: sim.clamps, holder: sim.holder, shank: sim.shank, leftover: left });
-}
-const simPartZ = k => intendedCell(k) ? -Infinity : sim.partZ[k];
-function stopSim() {
-  if (!sim) return;
-  cancelAnimationFrame(sim.raf);
-  viewer.setSimMesh(null); viewer.hideTool(); viewer.parkMachine();
-  sim = null;
-  $('#simbar').classList.remove('on');
-  if (state._viewBefore) { Object.assign(state.view, state._viewBefore); state._viewBefore = null; refreshScene(); }
-}
-$('#simPlay').onclick = () => { if (!sim) return startSim(); sim.playing = !sim.playing; if (sim.playing && sim.t >= sim.tl.total) sim.t = 0; $('#simPlay').innerHTML = icon(sim.playing ? 'pause' : 'simulate'); };
-$('#simSlider').oninput = e => { if (!sim) return; sim.playing = false; $('#simPlay').innerHTML = icon('simulate'); sim.t = sim.tl.total * e.target.value / 1000; advanceSim(sim.t); };
+$('#simPlay').onclick = () => {
+  if (!sim) return startSim();
+  if (!sim.ready) return;
+  if (sim.playing) simJump(sim.clock); // stop exactly here
+  else playSim(sim.mode === 'result' || sim.shown.t >= sim.total - 1e-6 ? 0 : sim.shown.t);
+};
+$('#simResult').onclick = () => { if (sim?.ready) simResult(); };
+$('#simFound').onclick = () => { if (sim?.ready) showSimReport(sim.report); };
+$('#simSlider').oninput = e => {
+  if (!sim?.ready) return;
+  if (sim.mode !== 'play') { sim.mode = 'play'; setSimPaths(); }
+  sim.dragging = true; simJump(sim.total * e.target.value / 1000);
+};
+$('#simSlider').onchange = () => { if (sim) sim.dragging = false; };
 $('#simClose').onclick = stopSim;
-$('#simResume').onclick = () => { if (sim) { sim.playing = false; $('#simPlay').innerHTML = icon('simulate'); resumeFromSim(); } };
-$('#simStock').onchange = e => { if (sim) viewer.setSimMesh(e.target.checked ? sim.ss.group : null); };
-$('#simPaths').onchange = e => { state.view.paths = e.target.checked; viewer.setAllToolpathsVisible(e.target.checked); };
+$('#simResume').onclick = () => { if (sim?.ready) { if (sim.playing) simJump(sim.clock); resumeFromSim(); } };
+$('#simStock').onchange = e => { if (sim?.view) viewer.setSimMesh(e.target.checked ? sim.view.group : null); };
+$('#simPaths').onchange = e => { if (sim) simPaths[sim.mode] = e.target.checked; state.view.paths = e.target.checked; viewer.setAllToolpathsVisible(e.target.checked); renderViewToggles(); };
 { // "Compare" checkbox: colour the stock by how far it is from the finished part, with a legend
   const lab = document.createElement('label'); lab.className = 'chk'; lab.title = 'Colour the stock by how much material is left (or over-cut) compared to the part';
   lab.innerHTML = '<input type="checkbox" id="simCmp" /> Compare';
@@ -1661,12 +1697,11 @@ $('#simPaths').onchange = e => { state.view.paths = e.target.checked; viewer.set
   const lg = document.createElement('div'); lg.id = 'cmpLegend'; lg.className = 'cmp-legend hidden';
   lg.innerHTML = '<b>Stock vs part</b>' + COMPARE_LEGEND.map(l => `<span><i style="background:${l.color}"></i>${esc(l.label)}</span>`).join('');
   $('#simbar').appendChild(lg);
-  $('#simCmp').onchange = e => setCompareUi(e.target.checked);
+  $('#simCmp').onchange = e => { if (!sim?.ready) return; sim.compare = e.target.checked; setCompareUi(); if (!sim.playing) simJump(sim.jump ? sim.jump.t : sim.shown.t, sim.jump?.then); };
 }
-function setCompareUi(on) {
-  const cb = $('#simCmp'); if (cb) cb.checked = on;
-  $('#cmpLegend')?.classList.toggle('hidden', !on);
-  if (sim) { sim.ss.setCompare(on, sim.leftover?.excess); sim.ss.sync(simPartZ); }
+function setCompareUi() {
+  $('#simCmp').checked = sim.compare;
+  $('#cmpLegend').classList.toggle('hidden', !sim.compare);
 }
 
 // ------------------------------------------------------------------ modal helper
@@ -2214,6 +2249,7 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     before = null; // keep the new plan
     panel.close();
     showPlanResult(plan, total, r);
+    autoResult();
   } catch (e) {
     const restored = !!before;
     restore();
@@ -2316,9 +2352,9 @@ function showPlanResult(plan, total, r) {
       <h5>OPERATIONS</h5>${state.ops.map((o, i) => `<div class="plan-op">${icon(OPS[o.type]?.icon || 'cube', 18)}<div style="flex:1"><b>${i + 1}. ${esc(o.name)}</b><small>${esc(toolLabel(toolById(o.toolId)))}</small></div><span class="${failed(o) ? 'bad-txt' : ''}">${o.stats && !failed(o) ? fmtTime(o.stats.seconds) : 'failed'}</span></div>`).join('')}
       <h5>TOOL CHANGES</h5><p class="muted-p">${esc(toolChangeInfo())}</p>
       ${(plan.warnings || []).map(w => `<div class="warn-line">${icon('warn', 14)}${esc(w)}</div>`).join('')}`,
-    foot: `<button id="rClose">Close</button><button class="primary" id="rSim">${icon('simulate', 15)}Simulate all</button>`,
+    foot: `<button id="rSim">${icon('simulate', 15)}Simulate all</button><button class="primary" id="rClose">See the result</button>`,
   });
-  dlg.querySelector('#rClose').onclick = closeModal;
+  dlg.querySelector('#rClose').onclick = () => { closeModal(); showResult(); };
   dlg.querySelector('#rSim').onclick = () => { closeModal(); startSim(); };
   if (plan.setupNotes) addChat('ai', `Plan applied. Setup notes: ${plan.setupNotes}`);
 }
@@ -2574,7 +2610,7 @@ function openPostDialog() {
       <div id="pOpsBox"><h5>OPERATIONS</h5>${ready.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${esc(o.id)}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${toolless(o) ? 'program step' : esc(toolLabel(toolById(o.toolId)))}${o.status !== 'ok' ? ', will be generated' : ''})</span></label>`).join('')}</div>
       <h5>CHECK BEFORE SAVING</h5><div id="pCheck" class="box"><span class="muted-p">Runs when you preview or save.</span></div>
       </div><div><h5>PREVIEW</h5><pre class="code" id="pPrev">Click "Preview" to post…</pre></div></div>`,
-    foot: `<button id="pCancel">Close</button><button id="pList">${icon('tools', 15)}Tool-change checklist</button><button id="pPreview">${icon('post', 15)}Preview</button><button class="primary" id="pSave">${icon('download', 15)}Post &amp; save</button><button id="pSend" ${st.ncsender?.enabled ? '' : 'disabled'} title="${st.ncsender?.enabled ? 'Load this program into ncSender (it will not start)' : 'Turn on ncSender in Settings first'}">${icon('machine', 15)}Send to ncSender</button>`,
+    foot: `<button id="pCancel">Close</button><button id="pList">${icon('tools', 15)}Tool-change checklist</button><button id="pPreview">${icon('post', 15)}Preview</button><button id="pEach" title="One file for each operation, numbered in run order, with a run-order sheet">${icon('download', 15)}Save each operation</button><button class="primary" id="pSave">${icon('download', 15)}Post &amp; save</button><button id="pSend" ${st.ncsender?.enabled ? '' : 'disabled'} title="${st.ncsender?.enabled ? 'Load this program into ncSender (it will not start)' : 'Turn on ncSender in Settings first'}">${icon('machine', 15)}Send to ncSender</button>`,
   });
   const read = () => {
     p.post = dlg.querySelector('#pPost').value; p.units = dlg.querySelector('#pUnits').value;
@@ -2621,17 +2657,9 @@ function openPostDialog() {
     const e = ext();
     const base = (p.programName || 'program').replace(/[^\w.-]+/g, '_');
     if (st.toolChange !== 'split') return [{ name: `${base}.${e}`, code: postProcess(entries, opts()) }];
-    // one file per tool, numbered in the order to run them
-    const groups = [];
-    let pend = [];
-    for (const en of entries) {
-      if (!en.tool) { if (groups.length) groups[groups.length - 1].list.push(en); else pend.push(en); continue; } // program steps stay with the op before them
-      const g = groups[groups.length - 1];
-      if (g && g.tool.number === en.tool.number) g.list.push(en); else groups.push({ tool: en.tool, list: [...pend, en] });
-      pend = [];
-    }
+    const groups = perTool(entries); // one file per tool, numbered in the order to run them
     if (!groups.length) return [{ name: `${base}.${e}`, code: postProcess(entries, opts()) }];
-    return groups.map((g, i) => ({ name: `${base}_${String(i + 1).padStart(2, '0')}_T${g.tool.number}_${(g.tool.name || g.tool.type).replace(/[^\w.-]+/g, '_')}.${e}`, code: postProcess(g.list, opts()) }));
+    return groups.map((g, i) => ({ name: `${base}_${String(i + 1).padStart(2, '0')}_T${g.tool.number}_${toolSlug(g.tool, p.units)}.${e}`, code: postProcess(g.list, opts()) }));
   };
   const showChecks = files => {
     const all = files.flatMap(f => checkGcode(f.code, p.post).map(([k, t]) => [k, files.length > 1 ? `${f.name}: ${t}` : t]));
@@ -2675,14 +2703,32 @@ function openPostDialog() {
     const r = await prepare('Save anyway');
     if (!r) return;
     if (r.files.length > 1) {
-      r.files.forEach((f, i) => setTimeout(() => downloadBlob(new Blob([f.code], { type: 'text/plain' }), f.name), i * 400));
-      if (allMode()) toast(`Saving ${r.files.length} files — one per setup`, 'ok');
-      else { toast(`Saving ${r.files.length} files — one per tool change, numbered in run order`, 'ok'); showToolChecklist(r.entries); }
+      const where = await saveFileSet(r.files, p.programName || 'program');
+      if (!where) return;
+      toast(`Saved ${r.files.length} files in ${where}, one per ${allMode() ? 'setup' : 'tool change, numbered in run order'}`, 'ok');
+      if (!allMode()) showToolChecklist(r.entries);
     } else {
       downloadBlob(new Blob([r.files[0].code], { type: 'text/plain' }), r.files[0].name);
       toast(`Saved ${r.files[0].name} (${r.files[0].code.split('\n').length.toLocaleString()} lines)`, 'ok');
     }
   };
+  // Every operation in a file of its own, for this setup or all of them, with a run sheet. Each file starts by itself:
+  // Z up, spindle on, spin-up wait.
+  dlg.querySelector('#pEach').onclick = async () => { try {
+    let setups;
+    if (allMode()) { read(); setups = (await gatherSetups()).filter(g => g.entries.length); }
+    else setups = [{ name: activeSetup()?.name || 'Setup 1', workOffset: activeSetup()?.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries: await entriesFor() }];
+    const job = p.programName && p.programName !== 'part' ? p.programName : activeProject()?.name || 'program', base = opts();
+    const files = operationFiles(setups, { job, ext: ext(), units: p.units });
+    if (!files.length) return toast('Nothing to save', 'warn');
+    files.forEach((f, i) => { f.code = postProcess(f.group.list, { ...base, wcs: f.setup.wcs, safeZ: f.setup.safeZ, workOffset: f.setup.workOffset, programName: f.title, programNumber: (Number(p.programNumber) || 1001) + i }); });
+    const bad = showChecks(files).filter(i => i[0] === 'bad');
+    if (bad.length && !(await confirmDialog('The G-code check found problems', bad.map(i => '• ' + i[1]).join('\n') + '\n\nSave anyway?', 'Save anyway'))) return;
+    const note = st.toolChange === 'm6' ? '' : ', then re-zero Z only (leave X and Y alone)';
+    const sheet = { name: `${slug(job, 40) || 'program'}_00_run-order.txt`, code: runSheet(files, { job, fmtTime, note }) };
+    const where = await saveFileSet([sheet, ...files], job);
+    if (where) toast(`Saved ${files.length} operation${files.length > 1 ? 's' : ''} and a run-order sheet in ${where}`, 'ok');
+  } catch (e) { postError(e); } };
   dlg.querySelector('#pSend').onclick = async () => {
     const r = await prepare('Send anyway');
     if (!r) return;
@@ -2774,7 +2820,7 @@ function renderModelSelect() {
 $('#modelSelect').onchange = async e => {
   let v = e.target.value;
   if (v === '__custom') {
-    v = await promptDialog('Use a different model', `Type the exact model name for ${aiName()} (for example ${MODEL_EXAMPLES[state.provider] || 'claude-opus-5-5'}).`, state.models[state.provider] || '');
+    v = await promptDialog('Use a different model', `Type the exact model name for ${aiName()} (for example ${MODEL_EXAMPLES[state.provider] || 'claude-opus-5-6'}).`, state.models[state.provider] || '');
     if (v == null) { renderModelSelect(); return; }
   }
   state.models[state.provider] = v.trim();
@@ -2891,6 +2937,30 @@ function downloadBlob(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+// Save several files at once: into a new folder where the user says (asked once), or as one ZIP where that isn't possible.
+// Returns where they went, or null if the user cancelled.
+async function saveFileSet(files, name) {
+  const base = slug(name, 40) || 'program';
+  if (window.showDirectoryPicker) {
+    try {
+      const root = await window.showDirectoryPicker({ id: 'gcode', mode: 'readwrite' });
+      let folder = `${base}_G-code`; // always a new one, so files of an older version of the job are never mixed in
+      for (let n = 2; ; n++) {
+        try { await root.getDirectoryHandle(folder); } catch (e) { if (e.name === 'NotFoundError') break; if (e.name !== 'TypeMismatchError') throw e; }
+        folder = `${base}_G-code_${n}`;
+      }
+      const dir = await root.getDirectoryHandle(folder, { create: true });
+      for (const f of files) { const w = await (await dir.getFileHandle(f.name, { create: true })).createWritable(); await w.write(f.code); await w.close(); }
+      return `“${root.name ? root.name + '\\' : ''}${folder}”`;
+    } catch (e) {
+      if (e.name === 'AbortError') return null;
+      console.warn('saving to a folder failed, using a ZIP', e);
+    }
+  }
+  const { zipSync, strToU8 } = await import('three/addons/libs/fflate.module.js');
+  downloadBlob(new Blob([zipSync(Object.fromEntries(files.map(f => [f.name, strToU8(f.code)])))], { type: 'application/zip' }), `${base}_G-code.zip`);
+  return `${base}_G-code.zip`;
 }
 function parseTime(s) {
   const p = String(s).trim().split(':').map(Number);
@@ -3072,6 +3142,7 @@ function openSettings(section) {
         <label>Appearance</label><select data-s="theme">${opt('auto', state.theme, 'Follow Windows')}${opt('light', state.theme, 'Light')}${opt('dark', state.theme, 'Dark')}</select>
         <label>AI provider</label><select data-s="provider">${opt('claude', state.provider, 'Claude')}${opt('codex', state.provider, 'ChatGPT')}${opt('gemini', state.provider, 'Gemini')}</select>
         <label>AI fixes failed operations automatically</label><input type="checkbox" data-s="autoFix" ${s.autoFix !== false ? 'checked' : ''} />
+        <label>Show the result after generating<small>The finished stock and any problems, as soon as the toolpaths are ready</small></label><input type="checkbox" data-s="autoResult" ${s.autoResult !== false ? 'checked' : ''} />
         <label>Deburr / chamfer edges<small>Let the AI add chamfer passes (off: only when you ask)</small></label><input type="checkbox" data-s="deburr" ${s.deburr ? 'checked' : ''} />
         <label>Skip cuts in the air<small>Removes passes that never touch material (uses the stock left by earlier operations)</small></label><input type="checkbox" data-s="trimAir" ${s.trimAir !== false ? 'checked' : ''} />
         <label>Clamp clearance<small>Extra distance kept from clamps and keep-out zones</small></label><div class="unit"><input data-s="fixtureClearance" value="${esc(s.fixtureClearance)}" /><span>mm</span></div>
@@ -3802,10 +3873,12 @@ function checkGcode(code, postKey) {
 
 // ------------------------------------------------------------------ resume from here
 function resumeFromSim() {
-  if (!sim) return;
-  const { tl } = sim;
-  const idx = Math.min(tl.indexAt(sim.t), tl.segs.length - 1);
-  const s = tl.segs[idx];
+  if (!sim?.ready) return;
+  if (sim.key !== simKey(sim.only)) return toast('The toolpaths changed: wait for the new result', 'warn');
+  const at = sim.jump ? sim.jump.t : sim.shown.t;
+  if (at >= sim.total - 1e-6) return toast('Drag the slider to the point where the job should start again', 'warn');
+  const tl = new Timeline(simList(sim.only).map(o => ({ op: o, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds })), state.machine.limits.rapid);
+  const s = tl.seg(tl.indexAt(at));
   const e = tl.entries[s.ei];
   const sb = stockBox(), safe = programSafeZ();
   const startPt = s.a || [e.moves[s.i + 1], e.moves[s.i + 2], e.moves[s.i + 3]];
@@ -3815,20 +3888,20 @@ function resumeFromSim() {
   const entries = [{ op: e.op, tool: e.tool, moves: first }, ...tl.entries.slice(s.ei + 1).map(x => ({ op: x.op, tool: x.tool, moves: x.moves }))];
   const dlg = modal({
     title: 'Resume from here', iconName: 'simulate', narrow: true,
-    body: `<p class="muted-p">Writes a G-code file that starts at <b>${fmtTime(sim.t)}</b> into the job — in <b>${esc(e.op.name)}</b> (${esc(toolLabel(e.tool))}) at X${startPt[0].toFixed(2)} Y${startPt[1].toFixed(2)} Z${startPt[2].toFixed(2)}, then carries on with the rest of the program.</p>
+    body: `<p class="muted-p">Writes a G-code file that starts at <b>${fmtTime(at)}</b> into the job, in <b>${esc(e.op.name)}</b> (${esc(toolLabel(e.tool))}) at X${startPt[0].toFixed(2)} Y${startPt[1].toFixed(2)} Z${startPt[2].toFixed(2)}, then carries on with the rest of the program.</p>
       <ol class="steps"><li>Load <b>T${e.tool.number}</b> and make sure X/Y/Z zero are the same as before.</li><li>The file goes up to a safe height, moves over the restart point, turns the spindle on, then plunges slowly into the cut.</li><li>Tip: scrub the simulation back a little before the point where things went wrong.</li></ol>`,
     foot: '<button id="rsNo">Cancel</button><button class="primary" id="rsOk">Save restart file</button>',
   });
   dlg.querySelector('#rsNo').onclick = closeModal;
   dlg.querySelector('#rsOk').onclick = () => {
     const code = postProcess(entries, { ...state.post, wcs: wcsPoint(), safeZ: safe, forceFirstToolChange: false });
-    downloadBlob(new Blob([code], { type: 'text/plain' }), `${(state.post.programName || 'program').replace(/[^\w.-]+/g, '_')}_resume_${fmtTime(sim.t).replace(/:/g, '-')}.nc`);
+    downloadBlob(new Blob([code], { type: 'text/plain' }), `${(state.post.programName || 'program').replace(/[^\w.-]+/g, '_')}_resume_${fmtTime(at).replace(/:/g, '-')}.nc`);
     closeModal(); toast('Restart file saved', 'ok');
   };
 }
 
 // ------------------------------------------------------------------ simulation report
-function showSimReport(rep) {
+function simProblems(rep) {
   const items = [];
   for (const [opId, g] of rep.gouges) items.push({ op: opById(opId), kind: 'bad', text: `Cuts into the part in ${g.cells} spot(s), up to ${g.depth.toFixed(2)} mm deep, near X${g.x.toFixed(1)} Y${g.y.toFixed(1)}.`, fix: `The simulation shows this operation cutting up to ${g.depth.toFixed(2)} mm into the finished part near X${g.x.toFixed(1)} Y${g.y.toFixed(1)}. Change it so it leaves the part intact.`, t: g.t });
   for (const c of rep.clamps) items.push({ op: opById(c.opId), kind: 'bad', text: `Tool hits “${c.name}” at ${fmtTime(c.t)} (X${c.x.toFixed(1)} Y${c.y.toFixed(1)} Z${c.z.toFixed(1)}).`, fix: `The tool collides with the clamp/keep-out zone "${c.name}" at X${c.x.toFixed(1)} Y${c.y.toFixed(1)}. Change the operation so it stays clear.`, t: c.t });
@@ -3843,12 +3916,16 @@ function showSimReport(rep) {
   }
   const gc = clearanceIssue();
   if (gc) items.push({ op: null, kind: 'warn', text: `Part is too tall to fit under the gantry by ${gc.overBy.toFixed(1)} mm — the beam would hit the top of the stock or clamps.` });
+  return items;
+}
+function showSimReport(rep) {
+  const items = simProblems(rep);
   if (!items.length) { toast('Simulation complete — no problems found', 'ok'); return; }
   const dlg = modal({
-    title: `Simulation found ${items.length} problem${items.length > 1 ? 's' : ''}`, iconName: 'warn', narrow: true,
+    title: items.some(i => i.kind === 'bad') ? `Simulation found ${items.length} problem${items.length > 1 ? 's' : ''}` : `Simulation: ${items.length} thing${items.length > 1 ? 's' : ''} to check`, iconName: 'warn', narrow: true,
     body: items.map((it, i) => `<div class="plan-op"><div style="flex:1"><b class="${it.kind === 'bad' ? 'bad-txt' : 'warn-txt'}">${esc(it.title || it.op?.name || 'Operation')}</b><small>${esc(it.text)}</small></div><div style="display:flex;flex-direction:column;gap:4px"><button data-show="${i}">Show</button>${it.op ? `<button class="primary" data-fix="${i}">${icon('ai', 13)}Ask AI to fix</button>` : ''}${it.finish ? `<button class="primary" data-finish="${i}">Add finishing passes</button>` : ''}${it.stick ? `<button class="primary" data-stick="${i}">Set stickout to ${it.stick.needed} mm</button>` : ''}</div></div>`).join('') + '<p class="muted-p">Red spots on the simulated stock mark where it cut too deep. Small marks along sharp edges can be grid noise.</p>',
   });
-  dlg.querySelectorAll('[data-show]').forEach(b => b.onclick = () => { const it = items[+b.dataset.show]; closeModal(); if (sim && it.t != null) { sim.playing = false; sim.t = it.t; advanceSim(sim.t); } });
+  dlg.querySelectorAll('[data-show]').forEach(b => b.onclick = () => { const it = items[+b.dataset.show]; closeModal(); if (sim?.ready && it.t != null) { sim.mode = 'play'; simJump(it.t); } });
   dlg.querySelectorAll('[data-finish]').forEach(b => b.onclick = async () => { const it = items[+b.dataset.finish]; closeModal(); stopSim(); await addFinishingPasses(it.finish); });
   dlg.querySelectorAll('[data-stick]').forEach(b => b.onclick = () => { const it = items[+b.dataset.stick]; closeModal(); stopSim(); setStickout(it.stick.tool, it.stick.needed); });
   dlg.querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => { const it = items[+b.dataset.fix]; closeModal(); stopSim(); await aiFixIssue(it.op, it.fix); });
@@ -3868,7 +3945,7 @@ async function addFinishingPasses({ walls = true, floors = true } = {}) {
   if (state.settings.smartOrder !== false) { try { state.orderReasons = applySmartOrder(); } catch (e) { console.warn('smart order failed', e); } }
   renderTree(); persist();
   await generateAll();
-  toast('Added finishing passes — simulate again to check', 'ok');
+  toast('Added finishing passes', 'ok');
 }
 async function aiFixIssue(op, problem) {
   const panel = new TaskPanel(`Datum CAM is fixing “${op.name}”`);
@@ -3877,13 +3954,13 @@ async function aiFixIssue(op, problem) {
     const j = r.json; if (!j) throw new Error('AI did not return JSON');
     const { touched } = applyActions(j.actions || [], { generate: false });
     for (const t of touched) await generateOp(t, { noFix: true });
-    panel.finish(j.reply || 'Updated', [['Simulate again', () => startSim(state.ops.includes(op) ? [op] : undefined), true]]);
+    panel.finish(j.reply || 'Updated', [['See the result', () => showResult(), true]]);
   } catch (e) { panel.close(); if (!e.cancelled) toast('Fix failed: ' + e.message, 'err'); }
 }
 
 // ------------------------------------------------------------------ keyboard shortcuts
 const SHORTCUTS = [
-  ['G', 'Generate all toolpaths'], ['S', 'Simulate all'], ['P', 'Post (save G-code)'], ['A', 'AI toolpaths'],
+  ['G', 'Generate all toolpaths'], ['R', 'See the finished result'], ['S', 'Simulate all'], ['P', 'Post (save G-code)'], ['A', 'AI toolpaths'],
   ['Ctrl + S', 'Save project to a file'], ['Ctrl + N', 'New project'], ['Ctrl + Tab', 'Next project'], ['Ctrl + ,', 'Settings'],
   ['↑ / ↓', 'Previous / next operation'], ['Ctrl + D', 'Duplicate operation'], ['Delete', 'Delete operation'],
   ['Ctrl + K', 'Search commands and operations'], ['Ctrl + Z / Ctrl + Y', 'Undo / redo'], ['Ctrl + Shift + J', 'Job review'],
@@ -3908,6 +3985,7 @@ document.addEventListener('keydown', e => {
   else if (e.ctrlKey || e.altKey) return;
   else if (k === 'g') generateAll();
   else if (k === 's') startSim();
+  else if (k === 'r') showResult();
   else if (k === 'p') openPostDialog();
   else if (k === 'a') openPlanDialog();
   else if (k === '?') showShortcuts();
@@ -3935,8 +4013,8 @@ function jobStatus(ops = visibleOps()) {
     const missing = ops.filter(o => !usableForPost(o));
     if (missing.length) block = `Generate or fix: ${missing.map(o => o.name).join(', ')}`;
     else if (travelStatus()?.bad.length) { const tr = travelStatus(); block = `Outside the machine travel: ${tr.bad.join(', ')} mm (${tr.ops.join(', ')}). ${travelHint(tr)}`; }
-    else if (!result) block = last ? 'Job changed since the last simulation' : 'Not simulated yet';
-    else if (result.gouges || result.fixtures || result.holders || result.shanks) block = 'Simulation found conflicts';
+    else if (!result) block = last ? 'Job changed since it was last checked' : 'Not checked yet';
+    else if (result.gouges || result.fixtures || result.holders || result.shanks) block = 'Conflicts found: see the result';
   }
   return { block, result };
 }
@@ -3946,9 +4024,10 @@ function refreshReview() {
   if (!btn || !projects.active) return;
   const { block } = jobStatus();
   btn.dataset.ready = String(!block);
-  btn.title = `${block || 'Simulated with no conflicts'} · Job review (Ctrl+Shift+J)`;
+  btn.title = `${block || 'Checked: no conflicts'} · Job review (Ctrl+Shift+J)`;
   renderJobMeter(block);
   updateUndoButtons();
+  simFollowEdits();
 }
 
 // Job monitor at the bottom of the Browser panel: total time, a bar per operation, the longest one, and the status.
@@ -3962,7 +4041,7 @@ function renderJobMeter(block) {
     <div class="meter-numbers"><strong>${fmtTime(total)}</strong><span>${toolChanges(ops)} tool change(s)</span></div>
     <div class="meter-bars">${ops.map((o, i) => `<button data-jump="${i}" title="${esc(o.name)} · ${fmtTime(secs(o))}" style="flex:${Math.max(0.01, secs(o) / Math.max(1, total))}"></button>`).join('')}</div>
     ${total ? `<button class="bottleneck" title="Select the longest operation">Longest: ${esc(longest.name)} · ${Math.round(secs(longest) / total * 100)}%</button>` : ''}
-    <button id="meterOpen" class="${block ? 'pending' : 'passed'}" title="Open Job review">${esc(block || 'Simulated · open Job review')}</button>`;
+    <button id="meterOpen" class="${block ? 'pending' : 'passed'}" title="Open Job review">${esc(block || 'Checked · open Job review')}</button>`;
   host.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => select(ops[+b.dataset.jump].id));
   host.querySelector('.bottleneck')?.addEventListener('click', () => select(longest.id));
   $('#meterOpen').onclick = reviewJob;
@@ -3982,7 +4061,7 @@ function reviewJob() {
     title: `Job review · ${esc(activeSetup()?.name || 'Setup')}`, iconName: 'simulate',
     body: `<section class="review">
       <div class="review-kpi"><div><small>OPERATIONS</small><strong>${ops.length}</strong></div><div><small>EST. TIME</small><strong>${fmtTime(total)}</strong></div><div><small>TOOL CHANGES</small><strong>${toolChanges(ops)}</strong></div></div>
-      <h4 class="${block ? 'warn-txt' : 'ok-txt'}">${esc(block || 'Simulated with no conflicts. The G-code check runs when you post.')}</h4>
+      <h4 class="${block ? 'warn-txt' : 'ok-txt'}">${esc(block || 'Checked with no conflicts. The G-code check runs when you post.')}</h4>
       ${sim}
       <p class="muted-p">The simulation looks from the top down, so it can’t see undercuts. Always dry-run above the stock first.</p>
       <h5>TIME BY OPERATION</h5>
@@ -4066,7 +4145,7 @@ function openSearch() {
     ['Import part', importPart], ['Machine setup', openMachineDialog], ['Add my machine', () => openMachineWizard()], ['Tool library', openToolDialog],
     ['AI toolpaths', () => openPlanDialog()], ['Compare AI plans', () => openPlanDialog(true)],
     ['Optimize toolpaths', () => compareExisting()], ['Test AI repairs', () => compareExisting(true)],
-    ['Job review', reviewJob], ['Generate all toolpaths', () => generateAll()], ['Simulate all', () => startSim()],
+    ['Job review', reviewJob], ['Generate all toolpaths', () => generateAll()], ['See the finished result', () => showResult()], ['Simulate all', () => startSim()],
     ['GPU replay', gpuReplay], ['Post (save G-code)', openPostDialog], ['Undo', () => restoreEdit('undo')], ['Redo', () => restoreEdit('redo')],
     ['Settings', () => openSettings()], ['Keyboard shortcuts', showShortcuts],
     ...state.ops.map(o => [`Go to operation: ${o.name}`, () => select(o.id)]),
@@ -4103,7 +4182,7 @@ function openSearch() {
 function gpuReplay() {
   const ops = visibleOps().filter(o => !toolless(o));
   if (!state.part || !ops.length || !ops.every(usableForPost)) return toast('Generate the toolpaths first', 'warn');
-  if (sim) { sim.playing = false; $('#simPlay').innerHTML = icon('simulate'); }
+  if (sim?.playing) simJump(sim.clock);
   const entries = ops.map(o => ({ op: o, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds }));
   try { stockReplay(new Timeline(entries, state.machine.limits.rapid), stockBox(), fmtTime); }
   catch (e) { toast(e.message, 'warn'); }
@@ -4149,18 +4228,13 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
         const tsim = performance.now();
         requireComplete(visibleOps(), usableForPost);
         panel.phase(`Simulating · ${name}`, { from: 0, to: 1, expectedMs: 5000 });
-        startSim(null, true);
-        if (!sim?.trial || !sim.tl.segs.length) throw new Error('No motion to simulate');
-        while (sim.idx < sim.tl.segs.length) {
-          check();
-          const before = sim.idx;
-          advanceSim(sim.tl.total);
-          if (before === sim.idx) throw new Error('The simulation could not finish');
-          panel.setFraction(sim.idx / sim.tl.segs.length);
-          await new Promise(r => setTimeout(r, 0));
-        }
-        check(); finishSimReport();
-        console.info(`[Strategy Lab] ${name}: toolpaths ${((tsim - tg) / 1000).toFixed(1)} s, simulation ${((performance.now() - tsim) / 1000).toFixed(1)} s (${sim.tl.segs.length} moves)`);
+        const stamp = revision(state, visibleOps()), job = simJob(visibleOps().filter(simUsable), { maxCells: 600000 }); // a coarser grid: quicker to compare
+        const { report, moves } = await simClient.run(job, state.part.geometry.attributes.position.array, modelVersion,
+          { progress: f => { panel.setFraction(f); if (panel.cancelled) simClient.cancel(); } });
+        check();
+        if (!moves) throw new Error('No motion to simulate');
+        saveReport(stamp, report);
+        console.info(`[Strategy Lab] ${name}: toolpaths ${((tsim - tg) / 1000).toFixed(1)} s, simulation ${((performance.now() - tsim) / 1000).toFixed(1)} s (${moves} moves)`);
         const { result, block } = jobStatus();
         if (!result) throw new Error('The job changed during the simulation');
         const stats = metrics(state.ops, result);
@@ -4171,7 +4245,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
         check();
         rows.push({ name, error: e.message }); panel.status(`${name} · ${e.message}`, 'bad'); console.info(`[Strategy Lab] ${name}: ${e.message}`);
         if (repair) break;
-      } finally { if (sim?.trial) sim = null; }
+      }
     }
     check();
     if (!rows.length) throw new Error('No options to compare.');
@@ -4185,7 +4259,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
     for (const op of state.ops) if (op.moves) viewer.setToolpath(op.id, op.moves, { visible: op.visible !== false });
     status('Ready'); renderTree(); renderProps(); updateTotals(); persist();
   }
-  if (chosen) { toast(chosen.block ? `${chosen.name} applied. Still to fix: ${chosen.block}` : `${chosen.name} applied. Check what each operation covers before posting.`, chosen.block ? 'warn' : 'ok'); reviewJob(); }
+  if (chosen) { toast(chosen.block ? `${chosen.name} applied. Still to fix: ${chosen.block}` : `${chosen.name} applied. Check what each operation covers before posting.`, chosen.block ? 'warn' : 'ok'); reviewJob(); autoResult(); }
 }
 function applyTrialPlan(plan, mode, deburr) {
   validTrial(plan, OPS, state.tools);

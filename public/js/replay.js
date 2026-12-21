@@ -64,9 +64,10 @@ function compile(gl) {
 
 // One instance per cutting move: start, end, tool profile (12 floats).
 function packMoves(tl, stock) {
-  const data = new Float32Array(tl.segs.length * 12);
+  const data = new Float32Array(tl.length * 12);
   let count = 0;
-  for (const seg of tl.segs) {
+  for (let k = 0; k < tl.length; k++) {
+    const seg = tl.seg(k);
     if (!seg.cut || Math.min(seg.a[2], seg.b[2]) >= stock.zmax) continue;
     const tool = tl.entries[seg.ei].tool, r = tool.diameter / 2;
     const curved = ['ball', 'bull'].includes(tool.type), cone = ['spot', 'drill', 'vbit', 'chamfer'].includes(tool.type);
@@ -78,7 +79,7 @@ function packMoves(tl, stock) {
   return { data, count };
 }
 
-// tl: a sim.js Timeline of the operations to show; stock: the stock box.
+// tl: a Timeline (cam/stockcore.js) of the operations to show; stock: the stock box.
 export function stockReplay(tl, stock, fmtTime) {
   const box = document.createElement('dialog');
   box.className = 'stock-film';

@@ -1,7 +1,8 @@
 // Sim stock edge extraction. Run: node test/simedges.test.mjs
 import assert from 'node:assert/strict';
 import { extractSimEdges } from '../public/js/display/simedges.js';
-import { StockSim } from '../public/js/sim.js';
+import { StockCore } from '../public/js/cam/stockcore.js';
+import { StockView } from '../public/js/sim.js';
 
 const ok = m => console.log('ok   ' + m);
 const len = (a, i) => Math.hypot(a[i + 3] - a[i], a[i + 4] - a[i + 1], a[i + 5] - a[i + 2]);
@@ -78,7 +79,7 @@ function interior(a, z, b) {
 // ---- round pocket cut with the real sim (sub-cell displaced wall vertices)
 function roundPocket(R, res) {
   const stock = { xmin: 0, xmax: 80, ymin: 0, ymax: 80, zmin: 0, zmax: 10 };
-  const ss = new StockSim(stock, Math.round(80 * 80 / (res * res)));
+  const ss = new StockCore(stock, Math.round(80 * 80 / (res * res)));
   ss.setTool({ type: 'flat', diameter: 2 * R });
   ss.segment([40.07, 39.93, 6], [40.07, 39.93, 6]);
   return ss;
@@ -122,17 +123,18 @@ function roundPocket(R, res) {
   ok(`timing: ${ss.nx}x${ss.ny} grid, ${(n / 6) | 0} segments in ${ms.toFixed(1)} ms`);
 }
 
-// ---- through-cut cells count as a wall down to the bottom; StockSim builds an edge group and rebuilds it
+// ---- through-cut cells count as a wall down to the bottom; StockView shows the edges and replaces them
 {
   const nx = 41, ny = 41, h = new Float32Array(nx * ny).fill(10);
   for (let j = 10; j < 30; j++) for (let i = 10; i < 30; i++) h[j * nx + i] = 0;
   const e = extractSimEdges(h, nx, ny, 0, 0, 1, 1, { zmin: 0 });
   assert(interior(e, 10, { xmin: 0, xmax: 40, ymin: 0, ymax: 40 }).length > 0 && interior(e, 0, { xmin: 0, xmax: 40, ymin: 0, ymax: 40 }).length === 0, 'rim at top, no foot');
-  const ss = roundPocket(5, 0.25);
-  assert(ss.edges.children.length === 1 && ss.group.userData.edges === ss.edges, 'edge group on the sim group');
-  const first = ss.edges.children[0];
-  ss.segment([20, 20, 5], [20, 20, 5]); ss.sync(); ss.updateEdges();
-  assert(ss.edges.children.length === 1 && ss.edges.children[0] !== first, 'edges replaced');
-  ss.dispose();
-  ok('through-cut rim, StockSim edge group rebuilt');
+  const view = new StockView({ xmin: 0, ymin: 0, zmin: 0, xmax: 40, ymax: 40, zmax: 10 });
+  view.apply({ chunks: [], walls: null, edges: e });
+  assert(view.edges.children.length === 1 && view.group.userData.edges === view.edges, 'edge group on the sim group');
+  const first = view.edges.children[0];
+  view.apply({ chunks: [], walls: null, edges: e });
+  assert(view.edges.children.length === 1 && view.edges.children[0] !== first, 'edges replaced');
+  view.dispose();
+  ok('through-cut rim, StockView edge group replaced');
 }

@@ -26,7 +26,7 @@
 - **AI toolpath planning.** The AI looks at renders and a feature analysis of your part, then proposes an ordered list of operations with tools, feeds and its reasoning.
 - **A real engine underneath.** Every path is computed by a deterministic geometry engine and clamped to your machine's limits. Every clamp is reported.
 - **Everything stays editable.** Operations have Tool, Geometry, Heights, Passes and Linking tabs, and edits regenerate the path live.
-- **Simulate before you cut.** Material-removal simulation with gouge, clamp and holder-collision checks, plus a warning when a part is too tall for the gantry.
+- **See the result before you cut.** The finished stock appears as soon as the toolpaths are ready, with gouge, clamp and holder-collision checks and a warning when a part is too tall for the gantry. Play the simulation if you want to watch it.
 - **No API costs.** The AI runs through the Claude Code, Codex and Antigravity CLIs using the subscriptions you already have.
 
 ## Contents
@@ -113,7 +113,7 @@ The server listens on `127.0.0.1` only and rejects requests from other websites 
 3. **Part.** Import a part (STL, STEP, OBJ, …) or click *Try the demo part*, then set the stock, material and work origin (G54). Feature recognition finds holes (measured exactly from the model, with tap-drill holes marked by their thread, e.g. 4.2 mm → M5×0.8), flat levels, enclosed pockets and steep or freeform areas.
 4. **AI toolpaths.** The AI receives the renders, feature analysis, tool library and machine limits, and returns an ordered operation list with tools, parameters, feeds and reasoning. You see live progress and can cancel at any time. Operations that fail are sent back to the AI to fix automatically.
 5. **Customize.** Edit any operation and the path regenerates live, or ask the **AI Assistant**: "use a 3 mm ball for the dome", "add tabs to the cut-out".
-6. **Simulate.** Material-removal simulation with a timeline. Gouges are highlighted in red, and the status bar checks cycle time and machine envelope.
+6. **Check the result.** The finished stock is shown right after generating, coloured by how far it is from the part (red is over-cut), with a button that lists every problem. Click **Simulate all** to watch the cutting on a timeline. The status bar checks cycle time and machine envelope.
 7. **Post.** GRBL, grblHAL/FluidNC, LinuxCNC, Mach3/4, UCCNC, Fanuc, Haas or Marlin, in mm or inch.
 
 **Projects** are tabs across the top, each with its own part, stock and toolpaths. The machine and tool library are shared. At the top right you can switch between Claude, ChatGPT and Gemini and pick a model. You can also see how much of your 5-hour and weekly limits you have used with each one.
@@ -163,6 +163,7 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 
 - **Multiple setups per project**, each with its own stock, zero, clamps, operations and work offset (G54–G59). **Add flipped setup** turns the part over for side 2 and adds alignment pins.
 - **Post all setups** as one file per setup, or as a single file that pauses between them.
+- **Save each operation** as its own file, from the Post dialog. Names sort in the order to run them, such as `Bracket_02_Adaptive-Clearing_T1_6mm-flat.nc`, and a run-order sheet comes with them. Every file starts safely by itself: Z up, spindle on, spin-up wait.
 - **Operation templates:** save a set of operations and reuse it on a new part. Templates can be exported and imported.
 - **Pattern and mirror** any operation (grid, circle or mirror). Mirrored copies keep climb milling.
 - **G-code / Pause** operations: M0, M1, a message or your own G-code between operations.
@@ -186,6 +187,8 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 
 ### Simulation and display
 
+- **Results first:** the whole job is worked out in the background, so the finished stock and every problem are there without playing the simulation. Press <kbd>R</kbd> or click **See the finished result** at any time. If you change an operation while the result is open, it updates by itself.
+- **Smooth on modest PCs:** the simulation runs beside the app instead of blocking it, flat areas are drawn with few triangles, and nothing is redrawn while nothing moves. If a PC still can't keep up, detail is lowered only while things are moving. The cutting is just as exact on every PC.
 - **Stock comparison:** colours the stock by material left or over-cut, with an **Add finishing passes** button.
 - **Simulation report** listing gouges, clamp hits and holder rubbing, with "Ask AI to fix" and **Resume from here** restart files.
 - **CAD-style display:** smooth curved walls, sharp flat faces and crisp feature edges. STEP and IGES parts use their real CAD face edges.
@@ -235,8 +238,9 @@ npx electron test/walkthrough.mjs --ai   # full job on the test part with a real
 | [`public/js/cam/`](public/js/cam/) | Toolpath engine: `field.js` geometry kernel, `strategies.js`, `link.js`, `features.js`, `worker.js` |
 | [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation, job tools |
 | [`public/js/strategylab.js`](public/js/strategylab.js), [`replay.js`](public/js/replay.js), [`checks.js`](public/js/checks.js) | Strategy Lab, GPU replay, safety checks |
+| [`public/js/cam/stockcore.js`](public/js/cam/stockcore.js), [`simjob.js`](public/js/cam/simjob.js), [`stockmesh.js`](public/js/cam/stockmesh.js), [`simworker.js`](public/js/cam/simworker.js), [`public/js/sim.js`](public/js/sim.js) | Simulation: cutting the stock, findings, display mesh, the worker they run in, and the 3D view of it |
 | [`public/js/machinecad.js`](public/js/machinecad.js), [`machinewizard.js`](public/js/machinewizard.js), [`fusion/`](fusion/) | CAD machines: part tree, motion and travel; the Add Machine wizard; the Fusion export script |
-| [`public/js/post.js`](public/js/post.js) | G-code post processors |
+| [`public/js/post.js`](public/js/post.js), [`fileset.js`](public/js/fileset.js) | G-code post processors; splitting a job into files |
 | [`electron/`](electron/) | Desktop app shell |
 | [`release-notes/`](release-notes/) | Notes for each release |
 

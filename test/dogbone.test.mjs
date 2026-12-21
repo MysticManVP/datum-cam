@@ -9,7 +9,7 @@ const { buildHeightmap } = await imp('js/cam/field.js');
 const { runStrategy, resolveParams } = await imp('js/cam/strategies.js');
 const { link } = await imp('js/cam/link.js');
 const { opDefaults } = await imp('js/ops.js');
-const { StockSim } = await import(new URL('../public/js/sim.js', import.meta.url).href);
+const { StockCore } = await import(new URL('../public/js/cam/stockcore.js', import.meta.url).href);
 
 const machine = { maxDOC: 3, maxDOCxD: 1, maxWOC: 6, maxSlotDepth: 3, maxSlotDepthxD: 1 };
 const tool = { type: 'flat', diameter: 6 };
@@ -51,7 +51,7 @@ const checksum = moves => {
   return h;
 };
 const simulate = (moves, stock) => {
-  const sim = new StockSim(stock);
+  const sim = new StockCore(stock);
   sim.setTool(tool);
   let prev = null;
   for (const m of moves) {

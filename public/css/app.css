@@ -235,10 +235,18 @@ table.grid tr.amber td { color: var(--yellow); }
 .legend i.dash { background: repeating-linear-gradient(90deg, #ff5b5b 0 4px, transparent 4px 7px); }
 .pickbar { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--accent); border-radius: var(--r-md); padding: 5px 6px 5px 12px; box-shadow: var(--shadow); }
 .simbar:not(.on) { display: none !important; }
-.simbar { position: absolute; z-index: 6; bottom: 54px; left: 50%; transform: translateX(-50%); width: min(760px, calc(100% - 660px)); min-width: 420px; height: 40px; display: flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 0 8px; box-shadow: var(--shadow); }
-.simbar input[type=range] { flex: 1; }
-.simtime { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; color: var(--muted); min-width: 104px; text-align: center; }
-.simtitle { color: var(--accent); font-size: 11.5px; white-space: nowrap; max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+.simbar { position: absolute; z-index: 6; bottom: 54px; left: 50%; transform: translateX(-50%); width: min(760px, calc(100% - 660px)); min-width: 420px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 6px 8px; box-shadow: var(--shadow); }
+.simrow { flex-basis: 100%; height: 0; }
+.simbar input[type=range] { flex: 1; min-width: 80px; }
+.simbar button { white-space: nowrap; }
+.simbar .on { color: var(--accent); }
+.simbar.busy > :not(.simtitle, #simClose) { display: none; }
+#simFound { font-weight: 600; font-size: 11.5px; }
+#simFound.ok { color: var(--green); }
+#simFound.warn { color: var(--yellow); }
+#simFound.bad { color: var(--red); border-color: var(--red); }
+.simtime { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; color: var(--muted); min-width: 104px; text-align: center; white-space: nowrap; }
+.simtitle { color: var(--accent); font-size: 11.5px; white-space: nowrap; flex: 1; min-width: 60px; overflow: hidden; text-overflow: ellipsis; }
 .chk { display: flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
 .busy { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line2); padding: 6px 14px; border-radius: var(--r-md); box-shadow: var(--shadow); }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line2); border-top-color: var(--accent); animation: spin .8s linear infinite; }
@@ -401,7 +409,7 @@ button .spinner { width: 12px; height: 12px; }
 .node.active-setup .nm[contenteditable=true], .node.inactive-setup .nm[contenteditable=true] { outline: 1px solid var(--accent, #4aa3ff); padding: 0 3px; }
 
 /* sim compare legend */
-.cmp-legend { position: absolute; left: 0; bottom: 46px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 6px 10px; font-size: 12px; box-shadow: var(--shadow); }
+.cmp-legend { position: absolute; left: 0; bottom: calc(100% + 6px); display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 6px 10px; font-size: 12px; box-shadow: var(--shadow); }
 .cmp-legend.hidden { display: none; }
 .cmp-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .cmp-legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }

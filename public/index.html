@@ -66,15 +66,18 @@
       </div>
       <div class="pickbar hidden" id="pickbar"><span id="pickText">Click on the model to pick points</span><button id="pickUndo">Undo</button><button id="pickClear">Clear</button><button class="primary" id="pickDone">Done</button></div>
       <div class="simbar" id="simbar">
+        <button id="simFound" title="What the check found"></button>
         <span class="simtitle" id="simTitle"></span>
-        <button class="ghost" id="simPlay" title="Play / pause">__simulate__</button>
+        <button id="simResult" title="Go straight to the finished stock, without playing the simulation (R)">__check__Result</button>
+        <button id="simResume" title="Write a G-code file that restarts the job from this point">Resume from here</button>
+        <button class="ghost" id="simClose" title="Close">__close__</button>
+        <i class="simrow"></i>
+        <button class="ghost" id="simPlay" title="Play the simulation / pause (Space)">__simulate__</button>
         <input type="range" id="simSlider" min="0" max="1000" value="0" />
         <span class="simtime" id="simTime">0:00 / 0:00</span>
         <select id="simSpeed" title="Playback speed"><option value="1">1×</option><option value="5">5×</option><option value="20" selected>20×</option><option value="100">100×</option><option value="500">500×</option></select>
         <label class="chk"><input type="checkbox" id="simStock" checked /> Stock</label>
         <label class="chk"><input type="checkbox" id="simPaths" checked /> Paths</label>
-        <button id="simResume" title="Write a G-code file that restarts the job from this point">Resume from here</button>
-        <button class="ghost" id="simClose" title="Exit simulation">__close__</button>
       </div>
       <div class="busy hidden" id="busy"><div class="spinner"></div><span id="busyText">Working…</span></div>
     </section>

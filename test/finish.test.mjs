@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { buildHeightmap, sample, NEG } from '../public/js/cam/field.js';
 import { opDefaults } from '../public/js/ops.js';
-import { StockSim } from '../public/js/sim.js';
+import { StockCore } from '../public/js/cam/stockcore.js';
 
 // ---- run the real toolpath worker in-process
 const replies = [];
@@ -57,7 +57,7 @@ const plan = [
   ['contour', { radialLeave: 0, axialLeave: 0 }],
   ['flat', { radialLeave: 0, axialLeave: 0 }],
 ];
-const sim = new StockSim(stock);
+const sim = new StockCore(stock);
 sim.setTool(tool);
 for (const [type, params] of plan) {
   const t1 = Date.now();

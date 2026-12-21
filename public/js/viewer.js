@@ -83,8 +83,65 @@ export class Viewer {
     this.effects = localStorage.getItem('datum.effects') !== '0';
     this.buildComposer();
     this.resize();
-    const loop = () => { this.controls.update(); this.draw(); requestAnimationFrame(loop); };
+    // Draw only when something changed. Changes made through the viewer's own methods are noticed (see the end of this
+    // file) and so are camera moves; anything else on the page gets a moment of drawing after each click or key, plus a
+    // slow heartbeat, so nothing stays out of date.
+    this._until = 0; this._movedAt = -1e9; this._drawnAt = -1e9; this._cam = new THREE.Matrix4();
+    // level: how much is left out while moving (0 nothing … 3 most); _rest: the most that may be left out when standing still
+    this.level = 0; this._rest = 0; this._cost = 0; this._pace = 16; this._frames = 0; this._loweredAt = 0; this._timing = 0;
+    const wake = () => this.invalidate(400);
+    for (const ev of ['pointerdown', 'pointerup', 'click', 'input', 'change', 'keydown', 'wheel', 'drop']) addEventListener(ev, wake, { capture: true, passive: true });
+    addEventListener('pointermove', e => { if (e.buttons) wake(); }, { capture: true, passive: true });
+    let last = performance.now();
+    const loop = () => { const now = performance.now(); this.frame(now, now - last); last = now; requestAnimationFrame(loop); };
     loop();
+  }
+
+  // Something on screen changed: draw the next frame (and keep drawing for `ms`).
+  invalidate(ms = 0) { this._until = Math.max(this._until, performance.now() + ms); this._dirty = true; }
+  // The simulation is playing: call every frame.
+  animating() { this._playing = true; this._dirty = true; }
+
+  frame(now, dt) {
+    this.controls.update();
+    this.camera.updateMatrixWorld();
+    if (this._cameraMoved()) { this._cam.copy(this.camera.matrixWorld); this._movedAt = now; this._dirty = true; }
+    if (this._playing) { this._movedAt = now; this._playing = false; }
+    if (this._timing > 0) { // how long the frame just drawn really took: a slow graphics card shows up one or two frames later
+      this._cost = Math.max(this._cost, dt); this._timing--;
+      if (this._drawnLevel === 0 && this._cost > 600) this._rest = 1; // very slow: leave the soft shadows out even when standing still
+    }
+    const moving = now - this._movedAt < 180;
+    if (moving) this._keepUp(dt);
+    else {
+      this._pace = 16; this._frames = 0;
+      if (this.level && now - this._loweredAt > 20000 && this._cost < 100) { this.level--; this._before = 0; this._loweredAt = now; } // try a better picture again now and then
+    }
+    const want = moving ? Math.max(this.level, this._rest) : this._rest;
+    if (!this._dirty && now > this._until && now - this._drawnAt < Math.max(500, 25 * this._cost) && want === this._drawnLevel) return;
+    this._dirty = false; this._drawnAt = now; this._timing = 3; this._cost = 0;
+    this._setLevel(want);
+    this.draw();
+  }
+  // More than a hair since the last frame drawn (the view glides to a stop, and the end of that is too small to see).
+  _cameraMoved() {
+    const a = this._cam.elements, b = this.camera.matrixWorld.elements, far = 3e-5 * this.camera.position.distanceTo(this.controls.target);
+    for (let k = 0; k < 15; k++) if (Math.abs(a[k] - b[k]) > (k < 12 ? 3e-5 : far)) return true;
+    return false;
+  }
+  // Slower PCs: while things move, leave out the soft shadows, then draw fewer pixels, until it runs smoothly. As soon as
+  // everything stands still the picture is drawn at full quality again.
+  _keepUp(dt) {
+    this._pace = this._pace * 0.85 + Math.min(dt, 400) * 0.15; this._frames++;
+    if (this.level >= 3 || this._stuck || !(this._pace > 90 || (this._frames >= 14 && this._pace > 27))) return;
+    if (this._before && this._pace > this._before * 0.9 && this._pace < 90) { this.level--; this._stuck = true; return; } // didn't help: the graphics aren't what is slow
+    this._before = this._pace; this.level++; this._loweredAt = performance.now(); this._frames = 0; this._pace = 16;
+  }
+  _setLevel(want) {
+    if (want === this._drawnLevel) return;
+    const pr = Math.min(window.devicePixelRatio, 2) * [1, 1, 0.75, 0.55][want];
+    if (pr !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(pr);
+    this._drawnLevel = want;
   }
 
   // AO + tone-mapped output (edges are geometry, drawn in the scene). Falls back to a plain render if the composer can't be built.
@@ -102,7 +159,7 @@ export class Viewer {
       const baseHide = gtao._overrideVisibility.bind(gtao);
       gtao._overrideVisibility = () => {
         baseHide();
-        this.scene.traverse(o => { if (o.isMesh && o.visible && o.material && o.material.transparent && o.material.depthWrite === false) { o.visible = false; gtao._visibilityCache.push(o); } });
+        this.scene.traverse(o => { if (o.isMesh && o.visible && o.material && ((o.material.transparent && o.material.depthWrite === false) || o.isLineSegments2)) { o.visible = false; gtao._visibilityCache.push(o); } });
       };
       comp.addPass(new RenderPass(this.scene, this.camera));
       // The canvas is see-through (the CSS viewport background shows behind it), so its colours are
@@ -157,7 +214,8 @@ export class Viewer {
     try { localStorage.setItem('datum.effects', on ? '1' : '0'); } catch {}
   }
   draw() {
-    if (this.effects && this.composer) {
+    this.simMesh?.userData.beforeDraw?.(this.camera);
+    if (this.effects && this.composer && !this._drawnLevel) {
       // GTAO radius scales with the scene so AO stays subtle at any part size
       this.camera.updateMatrixWorld();
       const dist = this.camera.position.distanceTo(this.controls.target);
@@ -168,6 +226,8 @@ export class Viewer {
 
   resize() {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this._drawnLevel = 0; this._before = 0; this._stuck = false; this._rest = 0;
     this.renderer.setSize(w, h, false);
     if (this.composer) {
       const pr = this.renderer.getPixelRatio();
@@ -420,6 +480,18 @@ export class Viewer {
   moveTool(x, y, z) { this.toolObj.position.set(x, y, z); this.toolObj.visible = true; this.syncHolder(); }
   hideTool() { this.toolObj.visible = false; }
 
+  // Get the shaders for something that will be shown soon compiled in the background, so its first frame doesn't stall.
+  warm(...objects) {
+    const r = this.renderer, was = r.getRenderTarget();
+    try {
+      for (const target of this.effects && this.composer ? [this.composer.readBuffer, null] : [null]) {
+        r.setRenderTarget(target);
+        for (const o of objects) r.compileAsync(o, this.camera, this.scene).catch(() => {});
+      }
+    } catch (e) { console.warn('shader warm-up', e); }
+    r.setRenderTarget(was);
+  }
+
   // ---------------- simulation stock mesh
   setSimMesh(mesh) {
     if (this.simMesh) { this.setupGroup.remove(this.simMesh); this.unregisterEdges(this.simMesh.userData.edges); }
@@ -460,6 +532,7 @@ export class Viewer {
 
   // Render named views of a target object for the AI. Returns [{name, data}]
   screenshots(names, target, size = 900) {
+    this._setLevel(0);
     const saved = { pos: this.camera.position.clone(), tgt: this.controls.target.clone(), up: this.camera.up.clone(), aspect: this.camera.aspect };
     const canvas = this.renderer.domElement;
     const out = [];
@@ -500,4 +573,12 @@ export class Viewer {
     }
     if (p) this.pickCb([+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3)]);
   }
+}
+
+// Every method that can change the picture asks for a new frame.
+const QUIET = new Set(['constructor', 'draw', 'frame', 'invalidate', 'animating', '_keepUp', '_cameraMoved', '_setLevel', 'warm', 'buildComposer', 'partColor', 'edgeColor', 'bounds']);
+for (const name of Object.getOwnPropertyNames(Viewer.prototype)) {
+  const fn = Viewer.prototype[name];
+  if (QUIET.has(name) || typeof fn !== 'function') continue;
+  Viewer.prototype[name] = function (...args) { this.invalidate(); return fn.apply(this, args); };
 }

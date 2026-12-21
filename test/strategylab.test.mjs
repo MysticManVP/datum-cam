@@ -1,8 +1,7 @@
-// Strategy Lab helpers, the job "stamp" that expires simulation results, and off-screen stock simulation.
+// Strategy Lab helpers, the job "stamp" that expires simulation results.
 // Run: node test/strategylab.test.mjs
 import assert from 'node:assert/strict';
 import { pricedTime, metrics, validTrial, validateRepair, repairTarget, revision } from '../public/js/strategylab.js';
-import { StockSim } from '../public/js/sim.js';
 
 // --- metrics: hidden operations don't count; tool changes counted in order
 const ops = [{ toolId: 'a', type: 'face', stats: { seconds: 15 } }, { toolId: 'b', stats: { seconds: 25 } }, { toolId: 'a', visible: false, stats: { seconds: 11 } }];
@@ -43,17 +42,4 @@ job[0].params.angle = 45; assert.notEqual(stamp, revision(state, job), 'operatio
 assert.equal(stamp, revision(state, job));
 job[0].moves = new Float32Array(4); assert.notEqual(stamp, revision(state, job), 'regenerated toolpath');
 
-// --- the off-screen (compute-only) stock simulation cuts exactly like the on-screen one
-const stock = { xmin: 0, xmax: 20, ymin: 0, ymax: 10, zmin: 0, zmax: 5 };
-const shown = new StockSim(stock, 20000), hidden = new StockSim(stock, 20000, true);
-assert.equal(hidden.geo, undefined, 'no 3D mesh');
-for (const grid of [shown, hidden]) {
-  grid.cur = 3;
-  for (const type of ['flat', 'ball', 'bull', 'drill']) {
-    grid.setTool({ type, diameter: 3, cornerRadius: 0.4 });
-    grid.segment([1, 1, 5], [18, 9, 1]); grid.segment([18, 9, 1], [4, 8, 2]);
-  }
-  grid.sync();
-}
-assert.deepEqual(hidden.h, shown.h); assert.deepEqual(hidden.owner, shown.owner);
 console.log('strategy lab tests passed');

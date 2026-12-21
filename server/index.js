@@ -88,10 +88,15 @@ app.get('/api/ai/usage', async (req, res) => {
 app.get('/api/ai/models', async (_req, res) => {
   const claude = [
     { id: '', name: 'Default (Claude Code setting)' },
-    { id: 'opus', name: 'Claude Opus (most capable)' },
-    { id: 'sonnet', name: 'Claude Sonnet (fast + smart)' },
+    { id: 'claude-opus-5-6', name: 'Claude Opus 5.6' },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6 (faster)' },
+    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5 (faster)' },
     { id: 'haiku', name: 'Claude Haiku (fastest)' },
-    { id: 'claude-fable-5-2', name: 'Claude Fable 5.2' },
+    { id: 'claude-fable-5-2', name: 'Claude Fable 5.2 (most capable)' },
+    // no version: whichever one the installed Claude Code uses
+    { id: 'opus', name: 'Claude Opus (automatic version)' },
+    { id: 'sonnet', name: 'Claude Sonnet (automatic version)' },
   ];
   let codex = [{ id: '', name: 'Default (Codex setting)' }];
   try {

@@ -83,6 +83,55 @@ app.whenReady().then(async () => {
   await until("q('#cycleTime').innerText.includes('Total cycle time')", 'face regenerated');
   await new Promise(r => setTimeout(r, 800));
 
+  step('Generate all shows the finished result by itself');
+  const ready = "q('#simbar').classList.contains('on') && !q('#simbar').classList.contains('busy')";
+  assert.equal(await run("q('#simbar').classList.contains('on')"), false);
+  await run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }))");
+  await until(ready, 'result shown');
+  assert.equal(await run("q('#simTitle').textContent"), 'Result: all operations');
+  assert.equal(await run("q('#simFound').textContent"), '1 to check'); // faced only: the rest of the part is still in the stock
+  assert.deepEqual(await run("[q('#simSlider').value, q('#simCmp').checked, q('#simPaths').checked, !!q('#modal').innerHTML, q('#reviewJob').dataset.ready]"), ['1000', true, false, false, 'true'], 'at the end, coloured, no lines or pop-ups in the way');
+  // play, pause, and straight back to the result
+  await run("click('#simPlay')"); await until("+q('#simSlider').value > 0 && +q('#simSlider').value < 900 && /Simulating/.test(q('#simTitle').textContent)", 'playing');
+  await run("click('#simPlay')"); await new Promise(r => setTimeout(r, 500));
+  const paused = await run("q('#simTime').textContent"); await new Promise(r => setTimeout(r, 400));
+  assert.equal(await run("q('#simTime').textContent"), paused, 'stays paused');
+  await run("click('#simResult')"); await until("q('#simSlider').value === '1000' && /^Result/.test(q('#simTitle').textContent)", 'back at the result');
+  await run("q('#simSlider').value = 400; q('#simSlider').dispatchEvent(new Event('input')); q('#simSlider').dispatchEvent(new Event('change')); q('#simCmp').click()");
+  await until("q('#simSlider').value === '400' && !q('#simCmp').checked", 'slider');
+  await run("click('#simResume')"); await until("q('#rsOk')", 'restart file from the middle'); await run("click('#rsNo')");
+
+  step('The result follows edits, and closes when nothing is left');
+  await run("button('Drill').click()");
+  await until("/Updating/.test(q('#simTitle').textContent)", 'worked out again after adding a hole');
+  await until(ready + " && /^Result/.test(q('#simTitle').textContent)", 'new result');
+
+  step('Every operation in its own file');
+  await run("window.showDirectoryPicker = async () => { const d = await navigator.storage.getDirectory(); return d; }; click('#quickPost')");
+  await until("q('#pEach')"); await run("click('#pEach')");
+  const saved = "[...document.querySelectorAll('.toast')].some(t => /^Saved 2 operations and a run-order sheet/.test(t.textContent))";
+  await until(saved, 'files saved');
+  const read = `(async () => { const out = {}; for await (const [d, h] of (await navigator.storage.getDirectory()).entries()) { out[d] = {}; for await (const [n, f] of h.entries()) out[d][n] = await (await f.getFile()).text(); } return out; })()`;
+  let sets = await run(read);
+  const [folder] = Object.keys(sets), names = Object.keys(sets[folder]).sort(), job = folder.replace(/_G-code$/, '');
+  console.log('  ', folder, names.join(' '));
+  assert.deepEqual(names.map(n => n.slice(job.length)), ['_00_run-order.txt', '_01_Face_T1_6mm-flat.nc', '_02_Drill_T6_5mm-drill.nc']);
+  for (const n of names.slice(1)) {
+    const g = sets[folder][n].split('\n').filter(l => l && !l.startsWith('('));
+    const s = g.findIndex(l => /M3$/.test(l));
+    assert.ok(g[s - 1] === 'G53 G0 Z0' && /^G4 P/.test(g[s + 1]) && /^G0 X\S+ Y\S+$/.test(g[s + 2]), n + ' starts safely by itself');
+    assert.equal(g.filter(l => l === 'M30').length, 1);
+  }
+  await run("document.querySelectorAll('.toast').forEach(t => t.remove()); click('#pEach')"); await until(saved, 'saved again');
+  sets = await run(read); assert.deepEqual(Object.keys(sets).sort(), [folder, folder + '_2'], 'a new folder each time, never mixed');
+  // no folder access: one ZIP
+  await run(`window.showDirectoryPicker = () => Promise.reject(new DOMException('no', 'NotAllowedError')); window.zipped = null;
+    HTMLAnchorElement.prototype.click = function () { window.zipped = this.download; }; click('#pEach')`);
+  await until('window.zipped', 'ZIP'); assert.equal(await run('window.zipped'), folder + '.zip');
+  await run("delete HTMLAnchorElement.prototype.click; click('#pCancel'); click('#simClose'); click('#undoJob')");
+  await until("document.querySelectorAll('.tl-chip').length === 1 && q('#cycleTime').innerText.includes('1/1 ops')", 'hole removed again');
+  await new Promise(r => setTimeout(r, 1000));
+
   step('Simulate all: Job review turns ready');
   assert.equal(await run("q('#reviewJob').dataset.ready"), 'false');
   await run("q('#simSpeed').value = 500; button('Simulate all operations').click()");
