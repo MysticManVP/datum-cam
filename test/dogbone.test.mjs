@@ -75,8 +75,8 @@ const runs = {
 const sums = Object.fromEntries(Object.entries(runs).map(([k, r]) => [k, [r.moves.length, checksum(r.moves)]]));
 if (PRINT) console.log('SUMS ' + JSON.stringify(sums));
 if (!process.env.DOGBONE_ROOT) {
-  // recorded from the engine before corner relief existed
-  const REC = { podB: [136, 3393123057], coB: [331, 1035088495], podD: [517, 3144603669], coD: [427, 448614893] };
+  // recorded when level steps became ramps; the finished stock was compared with the recording from before corner relief
+  const REC = { podB: [134, 3295507050], coB: [327, 263781777], podD: [1196, 2080938208], coD: [553, 3225204772] };
   for (const k of Object.keys(REC)) assert.deepEqual(sums[k], REC[k], `${k}: default ('none') output changed`);
 } else process.exit(0);
 

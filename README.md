@@ -112,6 +112,7 @@ The server listens on `127.0.0.1` only and rejects requests from other websites 
 2. **Cutting limits.** Set maximum feeds (XY and Z), rapid rate, spindle RPM range, depth and width of cut, full-width slotting depth and maximum tool diameter. **Every toolpath is clamped to these limits**, and each clamp is shown as a warning on the operation.
 3. **Part.** Import a part (STL, STEP, OBJ, …) or click *Try the demo part*, then set the stock, material and work origin (G54). Feature recognition finds holes (measured exactly from the model, with tap-drill holes marked by their thread, e.g. 4.2 mm → M5×0.8), flat levels, enclosed pockets and steep or freeform areas.
 4. **AI toolpaths.** The AI receives the renders, feature analysis, tool library and machine limits, and returns an ordered operation list with tools, parameters, feeds and reasoning. You see live progress and can cancel at any time. Operations that fail are sent back to the AI to fix automatically.
+   - *Plan check:* the finished plan is then simulated. Gouges, clamp and holder hits, and material left on the part go back to the AI with their measured size and position, for up to two fixes. A fix is only kept if the simulation shows it is better, and none may add a new collision. You can stop the check at any time and keep the plan, or turn it off in *Settings → General*.
 5. **Customize.** Edit any operation and the path regenerates live, or ask the **AI Assistant**: "use a 3 mm ball for the dome", "add tabs to the cut-out".
 6. **Check the result.** The finished stock is shown right after generating, coloured by how far it is from the part (red is over-cut), with a button that lists every problem. Click **Simulate all** to watch the cutting on a timeline. The status bar checks cycle time and machine envelope.
 7. **Post.** GRBL, grblHAL/FluidNC, LinuxCNC, Mach3/4, UCCNC, Fanuc, Haas or Marlin, in mm or inch.
@@ -177,6 +178,8 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 - **Zero-point wizard** that shows where to touch off and how to zero.
 - **Clamps and keep-out zones:** toolpaths hop over them and the simulation flags any hit.
 - **Tool holders:** stickout and holder size per tool, with a warning (and a one-click fix) when the holder would hit the part, stock or clamps.
+- **Add tools from a store link:** paste where you bought them and the AI reads the sizes, including every cutter in a set. You check and correct them before anything is added. If a shop blocks the page, paste its description, or type the tool in.
+- **Your cutters only:** the AI plans with the tools in your library. It adds a cutter only when you tick *New cutters* or ask for one, and says what it left out otherwise.
 - **Nesting** of part copies onto a sheet.
 - **SVG / DXF import** that detects units, closes small gaps and shows open lines.
 - **V-carve and inlay wizard:** a matched pocket and mirrored plug with a glue gap.
@@ -201,7 +204,10 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 |---|---|---|
 | Face, 2D Adaptive, V-Carve, 2D Pocket, 2D Contour (with tabs), Slot, Trace, Thread, Bore, Circular, Engrave, 2D Chamfer | Drill, peck, chip-break, dwell | Adaptive Clearing, Pocket Clearing, Steep and Shallow, Parallel, Contour (waterline), Scallop, Pencil, Horizontal, Flat, Ramp, Spiral, Radial, Morphed Spiral, Project |
 
-All strategies support climb or conventional milling, radial and axial stock to leave, ramp and helix entries, and keep-tool-down linking with minimal-lift retracts. A tool library and feeds-and-speeds calculator cover 16 materials.
+All strategies support climb or conventional milling, radial and axial stock to leave, ramp and helix entries, and keep-tool-down linking with minimal-lift retracts.
+
+**No straight plunges.** End mills ramp into material at the *Ramp angle* (3° by default). A contour sinks along its own wall from one depth to the next without lifting, and anywhere else a toolpath would drop into material, including after tabs and trimmed air cuts, it zigzags down along the path instead. Rapids go over material that is still standing. Only drills, taps and pointed cutters go straight down.
+ A tool library and feeds-and-speeds calculator cover 16 materials.
 
 ## How it works
 
@@ -226,7 +232,7 @@ The engine runs in a Web Worker. Footprints are padded by the grid's positional 
 
 ```bash
 npm test              # engine, post-processor, linking, gouge, Strategy Lab and updater tests
-npm run test:desktop  # the job tools in a hidden app window, with faked AI answers
+npm run test:desktop  # the job tools and the AI plan check in a hidden app window, with faked AI answers
 npm run test:stress   # every strategy on a harder test part, checked for gouges and bad moves
 npx electron test/machine-walkthrough.mjs --file=machine.step   # a CAD machine through the Add Machine wizard
 npx electron test/walkthrough.mjs --ai   # full job on the test part with a real AI plan, with screenshots
@@ -238,6 +244,7 @@ npx electron test/walkthrough.mjs --ai   # full job on the test part with a real
 | [`public/js/cam/`](public/js/cam/) | Toolpath engine: `field.js` geometry kernel, `strategies.js`, `link.js`, `features.js`, `worker.js` |
 | [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation, job tools |
 | [`public/js/strategylab.js`](public/js/strategylab.js), [`replay.js`](public/js/replay.js), [`checks.js`](public/js/checks.js) | Strategy Lab, GPU replay, safety checks |
+| [`public/js/planfix.js`](public/js/planfix.js) | Plan check: scoring a simulated plan and the AI fix loop |
 | [`public/js/cam/stockcore.js`](public/js/cam/stockcore.js), [`simjob.js`](public/js/cam/simjob.js), [`stockmesh.js`](public/js/cam/stockmesh.js), [`simworker.js`](public/js/cam/simworker.js), [`public/js/sim.js`](public/js/sim.js) | Simulation: cutting the stock, findings, display mesh, the worker they run in, and the 3D view of it |
 | [`public/js/machinecad.js`](public/js/machinecad.js), [`machinewizard.js`](public/js/machinewizard.js), [`fusion/`](fusion/) | CAD machines: part tree, motion and travel; the Add Machine wizard; the Fusion export script |
 | [`public/js/post.js`](public/js/post.js), [`fileset.js`](public/js/fileset.js) | G-code post processors; splitting a job into files |

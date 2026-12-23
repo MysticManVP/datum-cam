@@ -87,7 +87,7 @@ app.whenReady().then(async () => {
   const ready = "q('#simbar').classList.contains('on') && !q('#simbar').classList.contains('busy')";
   assert.equal(await run("q('#simbar').classList.contains('on')"), false);
   await run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }))");
-  await until(ready, 'result shown');
+  await until(ready + " && q('#simSlider').value === '1000'", 'result shown'); // the view goes to the end just after the bar is ready
   assert.equal(await run("q('#simTitle').textContent"), 'Result: all operations');
   assert.equal(await run("q('#simFound').textContent"), '1 to check'); // faced only: the rest of the part is still in the stock
   assert.deepEqual(await run("[q('#simSlider').value, q('#simCmp').checked, q('#simPaths').checked, !!q('#modal').innerHTML, q('#reviewJob').dataset.ready]"), ['1000', true, false, false, 'true'], 'at the end, coloured, no lines or pop-ups in the way');

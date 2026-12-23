@@ -45,6 +45,15 @@ export function holderGeom(t, spindle = null) {
   };
 }
 
+// Can library tool t stand in for the tool the AI asked for? Same cutter, and it must reach at least as far: a short
+// 6 mm end mill is not a long-reach one, and swapping it in would run the holder into the stock.
+export function canReplace(t, want) {
+  const same = (k, tol = 0) => Math.abs((Number(t[k]) || 0) - (Number(want[k]) || 0)) <= tol;
+  if (t.type !== want.type || !same('diameter', 1e-3) || !same('cornerRadius') || !same('angle')) return false;
+  const g = holderGeom(t);
+  return !(Number(want.fluteLength) > g.fluteLength + 0.5) && !(Number(want.stickout) > g.stickout + 0.5);
+}
+
 export function toolLabel(t) {
   if (!t) return '—';
   const d = `Ø${+t.diameter.toFixed(3)}`;

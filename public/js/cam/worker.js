@@ -3,7 +3,7 @@
 // so later operations can skip air cuts and rest-machine only what is left.
 import { buildHeightmap, cloneGrid, sample, NEG, toolProfile } from './field.js';
 import { runStrategy, resolveParams } from './strategies.js';
-import { link, orderPasses, orderLevels, orderGroups, packMoves } from './link.js';
+import { link, rampDescents, orderPasses, orderLevels, orderGroups, packMoves } from './link.js';
 import { partSummary, refineHoles } from './features.js';
 import { threadForHole } from './threads.js';
 import { holderGeom } from '../tools.js';
@@ -484,9 +484,18 @@ self.onmessage = (e) => {
       // optionally trim air cuts against the remaining stock, then remove this op's material
       let moves = msg.moves, saved = 0, removedRuns = 0;
       if (msg.trim && remain) ({ moves, saved, removedRuns } = trimAir(moves, msg.tool));
+      // ramp instead of dropping straight down into what is really still there (after trimming: that makes new entries)
+      let ramped = 0, skipped = 0;
+      if (msg.ramp > 0 && remain) {
+        const list = [];
+        for (let i = 0; i < moves.length; i += 4) list.push({ t: moves[i], x: moves[i + 1], y: moves[i + 2], z: moves[i + 3] });
+        const r = rampDescents(list, { tool: msg.tool, grid: cloneGrid(remain.grid), angle: msg.ramp });
+        ramped = r.added; skipped = r.skipped;
+        if (ramped || skipped) moves = packMoves(r.moves);
+      }
       if (remain) stampMoves(moves, msg.tool);
       const copy = new Float32Array(moves);
-      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns }, [copy.buffer]);
+      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped }, [copy.buffer]);
     }
   } catch (err) {
     self.postMessage({ id: msg.id, ok: false, error: String(err && err.stack || err) });

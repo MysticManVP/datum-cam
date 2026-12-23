@@ -36,9 +36,38 @@ export function leftoverReport({ h, partZ, nx, ny, res = 1, intended, tol = LEFT
       walls.cells++; mask[k] = 1; excess[k] = dist;
       if (dist > walls.maxMm) walls.maxMm = dist;
     } else {
-      floors.cells++; mask[k] = 1; excess[k] = d;
+      floors.cells++; mask[k] = 2; excess[k] = d;
       if (d > floors.maxMm) floors.maxMm = d;
     }
   }
   return { walls, floors, total: walls.cells + floors.cells, res, mask, excess };
+}
+
+// Where the leftover is: neighbouring cells grouped into patches, biggest first, with positions in part coordinates.
+// Takes mask (1 wall, 2 floor) and excess from leftoverReport. Returns { volume (mm³, all patches), list: [{ x, y, z, max, volume, wall }] }.
+export function leftoverSpots({ mask, excess, h, partZ, nx, ny, rx, ry, xmin, ymin, minDepth = 0.1, minCells = 4, limit = 8 }) {
+  const seen = new Uint8Array(nx * ny), list = [], stack = [], on = k => mask[k] && !seen[k] && excess[k] > minDepth;
+  let volume = 0;
+  for (let k0 = 0; k0 < seen.length; k0++) {
+    if (!on(k0)) continue;
+    const s = { x: [Infinity, -Infinity], y: [Infinity, -Infinity], z: [Infinity, -Infinity], max: 0, volume: 0 };
+    let cells = 0, walls = 0;
+    seen[k0] = 1; stack.push(k0);
+    while (stack.length) {
+      const k = stack.pop(), i = k % nx, j = (k - i) / nx, x = xmin + i * rx, y = ymin + j * ry, z = partZ[k];
+      cells++; if (mask[k] === 1) walls++;
+      s.x[0] = Math.min(s.x[0], x); s.x[1] = Math.max(s.x[1], x);
+      s.y[0] = Math.min(s.y[0], y); s.y[1] = Math.max(s.y[1], y);
+      s.z[0] = Math.min(s.z[0], z); s.z[1] = Math.max(s.z[1], z);
+      s.max = Math.max(s.max, excess[k]); s.volume += (h[k] - z) * rx * ry;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const a = i + di, b = j + dj, q = b * nx + a;
+        if (a >= 0 && b >= 0 && a < nx && b < ny && on(q)) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    if (cells < minCells) continue;
+    volume += s.volume;
+    list.push({ ...s, wall: walls * 2 > cells });
+  }
+  return { volume, list: list.sort((a, b) => b.volume - a.volume).slice(0, limit) };
 }

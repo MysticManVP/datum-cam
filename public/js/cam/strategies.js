@@ -134,7 +134,7 @@ function springCopy(pass, n) {
   if (!n || !pass.closed || pass.pts.length < 3) return pass;
   let pts = pass.pts;
   for (let k = 0; k < n; k++) pts = pts.concat(pass.pts);
-  return { ...pass, pts, spring: true };
+  return { ...pass, pts, spring: true, loopN: pass.pts.length }; // loopN: points in one lap
 }
 
 // Does the final contour cut with material right beside the tool (a real slot)? ctx.remain = rest-stock grid.

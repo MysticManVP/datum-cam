@@ -9,6 +9,7 @@ import { markFakeInstalled, startSignin } from './cliinstall.js';
 import ncsender from './ncsender.js';
 import { updateRouter } from './update.js';
 import { installFusionScript } from './fusion.js';
+import { readToolPage } from './toolpage.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -63,6 +64,14 @@ app.get('/api/version', (_req, res) => res.json({ version: pkgVersion }));
 app.post('/api/fusion/install', (_req, res) => {
   try { const r = installFusionScript(root); res.status(r.status).json(r.body); }
   catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// Text of a shop page, for adding tools from a link.
+app.post('/api/tools/page', async (req, res) => {
+  const link = String(req.body?.link || '').trim();
+  if (!link || link.length > 2000) return res.status(400).json({ error: 'Paste a link first.' });
+  try { res.json(await readToolPage(link, { browse: serverOptions.browse })); }
+  catch (e) { res.status(502).json({ error: e.message }); }
 });
 
 // Test-only: lets UI tests simulate the user finishing an install. Not registered in normal runs.
@@ -150,6 +159,7 @@ app.post('/api/ai/ask', async (req, res) => {
 export function startServer(port = Number(process.env.PORT) || 5173, options = {}) {
   if (port && typeof port === 'object') { options = port; port = Number(process.env.PORT) || 5173; }
   if (options.onQuit) serverOptions.onQuit = options.onQuit;
+  if (options.browse) serverOptions.browse = options.browse; // hidden browser window (desktop app)
   if (options.mode) serverOptions.mode = options.mode; // 'installed' | 'portable' (desktop app), else dev
   return new Promise((resolve, reject) => {
     const srv = http.createServer(app);

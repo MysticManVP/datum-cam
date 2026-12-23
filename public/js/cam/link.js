@@ -221,6 +221,118 @@ function rampAlong(loop, zFrom, zTo, angleDeg) {
   return out;
 }
 
+// Point on a closed loop nearest to p: { d, i, p } with p between vertices i and i + 1.
+function nearestOnLoop(loop, p) {
+  let best = { d: Infinity };
+  for (let i = 0; i < loop.length; i++) {
+    const a = loop[i], b = loop[(i + 1) % loop.length], dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
+    const u = L > 0 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)) : 0;
+    const q = [a[0] + dx * u, a[1] + dy * u, a[2] + (b[2] - a[2]) * u], d = d2(q, p);
+    if (d < best.d - 1e-9) best = { d, i, p: q };
+  }
+  return best;
+}
+
+// Step down onto a closed loop without stopping: from point `on` of the loop at height zFrom, follow the loop forward
+// while sinking at angleDeg, then cut the whole loop from where the ramp ended. The loop's own heights (tabs) are kept.
+// Returns { ramp, loop }: ramp ends at loop[0]. Small loops are followed several times round, like a helix.
+function rampOnto(loop, on, zFrom, angleDeg) {
+  const n = loop.length, ring = [on.p];
+  for (let k = 1; k <= n; k++) ring.push(loop[(on.i + k) % n]);
+  if (d2(ring[1], ring[0]) < 1e-6) ring.splice(1, 1);
+  if (d2(ring[ring.length - 1], ring[0]) < 1e-6) ring.pop();
+  const m = ring.length;
+  let per = 0; for (let k = 0; k < m; k++) per += d2(ring[k], ring[(k + 1) % m]);
+  if (m < 3 || per < 0.5) return null;
+  const low = Math.min(...loop.map(p => p[2])), drop = zFrom - low;
+  const need = Math.min(drop / Math.tan(Math.max(0.5, angleDeg) * Math.PI / 180), per * 12), ramp = [];
+  let run = 0, k = 0;
+  while (run < need - 1e-6) {
+    const a = ring[k % m], b = ring[(k + 1) % m], L = d2(a, b), u = L > 0 ? Math.min(1, (need - run) / L) : 1;
+    const steps = Math.max(1, Math.ceil(L * u / 2)); // short pieces, so a tab in the way is followed
+    for (let s = 1; s <= steps; s++) { const v = u * s / steps; ramp.push([a[0] + (b[0] - a[0]) * v, a[1] + (b[1] - a[1]) * v, Math.max(zFrom - drop * (run + L * v) / need, a[2] + (b[2] - a[2]) * v)]); }
+    run += L * u;
+    if (u < 1) { const q = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u], out = [q]; for (let j = 1; j <= m; j++) out.push(ring[(k + j) % m]); return { ramp, loop: out }; }
+    k++;
+  }
+  return { ramp, loop: Array.from({ length: m }, (_, j) => ring[(k + j) % m]) };
+}
+
+const STEEP = Math.tan(20 * Math.PI / 180);
+/**
+ * Safety net for finished toolpaths: wherever the cutter would drop into material (a plunge, or a step down at cutting
+ * feed, such as after a tab), it zigzags down along the path it is about to cut instead. The path itself is unchanged,
+ * so nothing is cut that wasn't going to be, and no mark is left. Rapids that would run into standing material (an
+ * operation that expected earlier roughing) go over it, and feed down instead.
+ * moves: [{ t, x, y, z }]; grid: the material still standing (gets cut); angle in degrees.
+ */
+export function rampDescents(moves, { tool, grid, angle = 3 }) {
+  const trk = makeTracker(grid, tool), R = tool.diameter / 2, out = [], P = m => [m.x, m.y, m.z];
+  const tan = Math.tan(Math.max(0.5, angle) * Math.PI / 180);
+  let last = null, added = 0, skipped = 0;
+  const emit = (t, p) => { if (t !== RAPID && last) trk.seg(last, p); out.push({ t, x: p[0], y: p[1], z: p[2] }); last = p; };
+  const steep = (a, b) => a[2] - b[2] > 0.02 && a[2] - b[2] > d2(a, b) * STEEP;
+  moves = moves.slice();
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i];
+    if (m.t === 4) { out.push(m); continue; }
+    if (m.t === RAPID && last) {
+      const to = P(m), L = d2(last, to), z = Math.min(last[2], to[2]);
+      if (L > 0.01) {
+        let top = -Infinity;
+        for (let s = 0, n = Math.max(1, Math.ceil(L / grid.res)); s <= n; s++) top = Math.max(top, trk.hit(last[0] + (to[0] - last[0]) * s / n, last[1] + (to[1] - last[1]) * s / n));
+        if (top > z + 0.1) { // over it, then down
+          const up = Math.max(last[2], to[2], top + 1);
+          if (up > last[2]) emit(RAPID, [last[0], last[1], up]);
+          emit(RAPID, [to[0], to[1], up]); added++;
+          if (to[2] < up - 1e-6) i--; // now straight down: checked below
+          continue;
+        }
+      } else if (to[2] < last[2] - 0.01) {
+        const top = trk.hit(to[0], to[1]);
+        if (top > to[2] + 0.1) {
+          if (top + 0.5 < last[2]) emit(RAPID, [to[0], to[1], top + 0.5]);
+          moves[i--] = { ...m, t: PLUNGE }; added++;
+          continue;
+        }
+      }
+    }
+    if (m.t === RAPID || !last || !steep(last, P(m))) { emit(m.t, P(m)); continue; }
+    // the whole drop: steep moves one after another
+    let j = i, across = d2(last, P(m));
+    while (j + 1 < moves.length && moves[j + 1].t !== RAPID && moves[j + 1].t !== 4 && steep(P(moves[j]), P(moves[j + 1]))) { j++; across += d2(P(moves[j - 1]), P(moves[j])); }
+    const e = P(moves[j]), top = trk.under(e[0], e[1]), from = Math.min(last[2], top + 0.3), drop = from - e[2];
+    // moving down a steep surface is not a plunge, and dropping through air is fine
+    if (across > R || Math.min(last[2], top) - e[2] < 0.1) { for (; i <= j; i++) emit(moves[i].t, P(moves[i])); i--; continue; }
+    // the path ahead, as far as it is needed and can be followed back
+    const need = drop / tan, ahead = [e]; let len = 0;
+    for (let k = j + 1; k < moves.length && len < need / 2; k++) {
+      const a = ahead[ahead.length - 1]; let b = P(moves[k]);
+      if (moves[k].t === RAPID || moves[k].t === 4 || steep(a, b) || steep(b, a)) break;
+      const L = d2(a, b), room = need / 2 - len;
+      if (L > room) b = a.map((v, q) => v + (b[q] - v) * room / L);
+      ahead.push(b); len += Math.min(L, room);
+    }
+    if (len < 0.2) { // no room to move sideways at all: stay on top of this spot and say so, rather than force the cutter in
+      if (drop < 0.3) { for (; i <= j; i++) emit(moves[i].t, P(moves[i])); i--; continue; }
+      const stay = Math.min(last[2], top + 0.1);
+      let k = i;
+      while (k < moves.length && moves[k].t !== RAPID && moves[k].t !== 4 && moves[k].z < stay && d2(e, P(moves[k])) < Math.max(0.5, R * 0.25)) { emit(moves[k].t, [moves[k].x, moves[k].y, stay]); k++; }
+      if (k > i) { skipped++; i = k - 1; continue; }
+      emit(m.t, P(m)); continue;
+    }
+    const trips = Math.max(1, Math.ceil(need / (2 * len) - 1e-6)), total = 2 * len * trips;
+    if (d2(last, e) > 1e-3) emit(m.t, [e[0], e[1], last[2]]);
+    if (last[2] > from + 0.01) emit(PLUNGE, [e[0], e[1], from]);
+    let run = 0;
+    const go = b => { const a = last; run += d2(a, b); emit(RAMP, [b[0], b[1], Math.max(from - drop * Math.min(1, run / total), b[2])]); };
+    for (let q = 0; q < trips; q++) { for (let k = 1; k < ahead.length; k++) go(ahead[k]); for (let k = ahead.length - 2; k >= 0; k--) go(ahead[k]); }
+    if (d2(last, e) > 1e-6 || Math.abs(last[2] - e[2]) > 1e-6) emit(RAMP, e);
+    added++; i = j;
+  }
+  return { moves: out, added, skipped };
+}
+
 function helix(cx, cy, r, zFrom, zTo, angleDeg) {
   const pts = [];
   const circ = 2 * Math.PI * Math.max(r, 0.05);
@@ -275,7 +387,24 @@ function makeTracker(g, tool) {
       if (zz < g.data[idx]) g.data[idx] = zz;
     }
   };
+  // the middle of the cutter's tip: an end mill hardly cuts there, so this is what must never be pushed straight down
+  const cr = R * 0.55, cn = Math.ceil(cr / res), co = [];
+  for (let dj = -cn; dj <= cn; dj++) for (let di = -cn; di <= cn; di++) if (Math.hypot(di, dj) * res <= cr) co.push(di, dj);
+  const highest = cells => (x, y) => {
+      const ci = Math.round((x - g.x0) / res), cj = Math.round((y - g.y0) / res);
+      let m = -Infinity;
+      for (let k = 0; k < cells.length; k += 2) {
+        const i = ci + cells[k], j = cj + cells[k + 1];
+        if (i >= 0 && j >= 0 && i < g.nx && j < g.ny && g.data[j * g.nx + i] > m) m = g.data[j * g.nx + i];
+      }
+      return m <= NEG ? -Infinity : m;
+  };
+  // the whole cutter, a little smaller than it is, so a wall it only touches doesn't count
+  const hr = Math.max(0, R - res), hn = Math.ceil(hr / res), ho = [];
+  for (let dj = -hn; dj <= hn; dj++) for (let di = -hn; di <= hn; di++) if (Math.hypot(di, dj) * res <= hr) ho.push(di, dj);
   return {
+    under: highest(co), // highest material under the middle of the cutter at (x, y); -Infinity where there is none
+    hit: highest(ho),   // the same for the whole cutter
     seg(a, b) {
       if (Math.min(a[2], b[2]) > top) return;
       const L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), n = Math.max(1, Math.ceil(L / (res * 0.75)));
@@ -291,6 +420,13 @@ function makeTracker(g, tool) {
         const v = g.data[j * g.nx + i];
         if (v > m) m = v;
       }
+      return m;
+    },
+    // the same along a straight line
+    along(a, b) {
+      const n = Math.max(1, Math.ceil(d2(a, b) / res));
+      let m = -Infinity;
+      for (let s = 0; s <= n; s++) m = Math.max(m, this.top(a[0] + (b[0] - a[0]) * s / n, a[1] + (b[1] - a[1]) * s / n));
       return m;
     },
   };
@@ -326,6 +462,7 @@ function leadArcs(loop, D, cl, trk, pass, needIn, needOut) {
       const a = forward ? a0 + s * (Math.PI / 2) * u : a0 - s * (Math.PI / 2) * (1 - u);
       pts.push([cx + rl * Math.cos(a), cy + rl * Math.sin(a), z]);
     }
+    if (trk && !forward && trk.under(pts[0][0], pts[0][1]) > z + 0.1) return null; // the tool goes straight down here
     // clear check: cl <= z + tol, ignoring the part of the arc hugging the wall (the surface jumps there)
     for (const q of pts) {
       const dw = Math.abs((q[0] - P[0]) * nx + (q[1] - P[1]) * ny);        // distance from the wall tangent
@@ -382,10 +519,25 @@ export function link(passes, opts) {
         if (needOut) leadOut = ld.out.slice(1);
       }
     }
-    const p0 = pts[0];
     let linked = false;
     const maxStep = opts.maxStep || 5;
-    if (cur && d2(cur, p0) < SAME_XY) {
+    // the next level of a wall that was just cut: ramp down along it, without lifting or stopping
+    if (cur && pass.closed && pts[0] === pass.pts[0] && (entry === 'ramp' || pass.wall)) {
+      const unit = pass.loopN ? pass.pts.slice(0, pass.loopN) : pass.pts, laps = Math.round(pass.pts.length / unit.length);
+      const on = nearestOnLoop(unit, cur), drop = cur[2] - on.p[2];
+      if (drop > 0.05 && drop < 2 * maxStep && (on.d < SAME_XY || (cl && on.d <= stayDown && pathClear(cl, cur, [on.p[0], on.p[1], cur[2]], 0.002)))) {
+        const r = rampOnto(unit, on, cur[2], opts.rampAngle ?? 3);
+        if (r) {
+          if (on.d > 1e-3) push(CUT, [on.p[0], on.p[1], cur[2]]);
+          for (const q of r.ramp) push(RAMP, q);
+          pts = [r.ramp[r.ramp.length - 1]];
+          for (let k = 0; k < laps; k++) pts.push(...r.loop.slice(k ? 0 : 1), r.loop[0]);
+          linked = true;
+        }
+      }
+    }
+    const p0 = pts[0];
+    if (!linked && cur && d2(cur, p0) < SAME_XY) {
       // same spot (spring passes, level steps): straight up / down, never lift
       const dz = p0[2] - cur[2];
       if (Math.abs(dz) < 2 * maxStep && (dz > -0.05 || entry === 'plunge' || entry === 'none')) {
@@ -398,16 +550,19 @@ export function link(passes, opts) {
     }
     if (!linked) {
       const entryTop = Math.max(pass.zTop ?? p0[2], p0[2]);
-      if (cur) {
-        // minimal lift: clear the part along the way, but never above retract height
-        const hi = maxAlong(cl, cur, p0);
-        const lift = Math.min(retractZ, Math.max(hi, cur[2], entryTop) + clear);
-        if (lift > cur[2]) push(RAPID, [cur[0], cur[1], lift]);
-        push(RAPID, [p0[0], p0[1], lift]);
-      } else {
-        push(RAPID, [p0[0], p0[1], safeZ]);
-        push(RAPID, [p0[0], p0[1], retractZ]);
-      }
+      // travel to the point where the tool goes down
+      const travel = to => {
+        if (cur) {
+          // minimal lift: clear the part along the way (or, without a part surface, whatever is still standing), but never above retract height
+          const hi = cl || !trk ? maxAlong(cl, cur, to) : trk.along(cur, to);
+          const lift = Math.min(retractZ, Math.max(hi, cur[2], entryTop) + clear);
+          if (lift > cur[2]) push(RAPID, [cur[0], cur[1], lift]);
+          push(RAPID, [to[0], to[1], lift]);
+        } else {
+          push(RAPID, [to[0], to[1], safeZ]);
+          push(RAPID, [to[0], to[1], retractZ]);
+        }
+      };
       // entry start height: just above the material still standing there (never above zTop + clear)
       const capTop = entryTop + clear;
       const above = (x, y, zFloor) => trk ? Math.min(capTop, Math.max(trk.top(x, y) + 1, zFloor)) : capTop;
@@ -422,9 +577,8 @@ export function link(passes, opts) {
         const h = helix(cx, cy, r, entryTop, p0[2], opts.rampAngle ?? 3);
         const sIdx = trk ? firstLow(h) : 0;
         const hs = h[sIdx], ab = sIdx ? Math.min(capTop, hs[2] + clear) : capTop;
-        const lz = moves[moves.length - 1].z;
-        push(RAPID, [hs[0], hs[1], lz]);
-        push(RAPID, [hs[0], hs[1], Math.min(lz, ab)]);
+        travel(hs);
+        push(RAPID, [hs[0], hs[1], Math.min(moves[moves.length - 1].z, ab)]);
         for (let k = sIdx; k < h.length; k++) push(RAMP, h[k]);
         push(RAMP, p0);
       } else if (entry === 'ramp' && pass.closed && entryTop - p0[2] > 0.01) {
@@ -432,16 +586,17 @@ export function link(passes, opts) {
         if (r.length) {
           const sIdx = trk ? firstLow(r) : 0;
           const rs = r[sIdx], ab = sIdx ? Math.min(capTop, rs[2] + clear) : above(rs[0], rs[1], rs[2] + 0.5);
-          const lz = moves[moves.length - 1].z;
-          push(RAPID, [rs[0], rs[1], lz]);
-          push(RAPID, [rs[0], rs[1], Math.min(lz, ab)]);
+          travel(rs);
+          push(RAPID, [rs[0], rs[1], Math.min(moves[moves.length - 1].z, ab)]);
           push(PLUNGE, rs);
           for (let k = sIdx + 1; k < r.length; k++) push(RAMP, r[k]);
         } else {
+          travel(p0);
           push(RAPID, [p0[0], p0[1], Math.min(moves[moves.length - 1].z, capTop)]);
           push(PLUNGE, p0);
         }
       } else {
+        travel(p0);
         const ab = trk ? above(p0[0], p0[1], p0[2] + 0.5) : Math.max(capTop, p0[2] + clear);
         push(RAPID, [p0[0], p0[1], Math.min(moves[moves.length - 1].z, ab)]);
         push(PLUNGE, p0);

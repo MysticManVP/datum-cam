@@ -4,6 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server/index.js';
+import { browse } from './browse.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // A fixed port keeps your saved setup (browser storage is per port) between launches.
@@ -84,7 +85,7 @@ async function loadWithRetry(url) {
 async function createWindow() {
   let port;
   try {
-    port = await startServer(PREFERRED_PORT, { onQuit: () => app.quit(), mode });
+    port = await startServer(PREFERRED_PORT, { onQuit: () => app.quit(), mode, browse });
   } catch (e) {
     log('startServer failed:', e);
     showError('Datum CAM could not start', String(e?.message || e));

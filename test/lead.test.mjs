@@ -189,7 +189,8 @@ const wallLoop = { pts: [[0, 5, -2], [5, 5, -2], [5, -5, -2], [-5, -5, -2], [-5,
     const opts = { safeZ: stock.zmax + 10, retractZ: stock.zmax + 4, cl: out.cl, stayDown: out.stayDown, rampAngle: 3, maxStep: q.stepdown, tool: dt };
     const moves = link(ordered.filter(p => p.pts.length >= 2), opts);
     const plain = link(ordered.filter(p => p.pts.length >= 2).map(p => ({ ...p, wall: false })), opts);
-    ok(moves.length > plain.length, `${type}: lead moves present (${moves.length} vs ${plain.length} moves)`);
+    const cuts = m => m.filter(x => x.t === CUT).length; // ramps are not leads
+    ok(cuts(moves) > cuts(plain), `${type}: lead moves present (${cuts(moves)} vs ${cuts(plain)} cuts)`);
     let worst = 0, prev = null;
     for (const m of moves) {
       if (prev && (m.z < b.zmax || prev.z < b.zmax)) {

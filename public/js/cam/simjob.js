@@ -2,7 +2,7 @@
 // any moment of the job can be shown quickly afterwards. Runs in the simulation worker; no DOM, so Node can test it.
 import { StockCore, Timeline, checkpointBytes } from './stockcore.js';
 import { buildHeightmap, sample, NEG } from './field.js';
-import { leftoverReport } from './leftover.js';
+import { leftoverReport, leftoverSpots } from './leftover.js';
 import { sweptBox } from '../checks.js';
 import { holderGeom } from '../tools.js';
 
@@ -10,7 +10,7 @@ const INTENDED_CUT = new Set(['chamfer2d', 'engrave', 'vcarve', 'trace', 'slot',
 
 export class SimJob {
   // job: { stock, entries: [{ op: { id, type, name }, tool, moves, feeds, seconds }], before: [{ tool, moves }], rapid, fixtures, spindle,
-  //        maxCells, memory (bytes for checkpoints, 0 = none) }; tris: the part's triangles in setup coordinates
+  //        maxCells, memory (bytes for checkpoints, 0 = none), spots (true: also say where leftover stock is) }; tris: the part's triangles in setup coordinates
   constructor(job, tris) {
     this.job = job;
     this.tl = new Timeline(job.entries, job.rapid);
@@ -168,10 +168,11 @@ export class SimJob {
     for (const [id, g] of gouges) if (g.cells < 3 && g.depth < 0.3) gouges.delete(id);
     // material still standing above the finished part (walls / floors), measured against the exact part heights
     // (partZ is shrunk 0.4 mm for gouge tolerance and would read wall tops as leftover)
-    const { walls, floors, excess } = leftoverReport({ h: core.h, partZ: this.partRaw, nx, ny, res: core.res, edge: Math.max(rx, this.partRes || 0), intended: this.intended });
+    const { walls, floors, excess, mask } = leftoverReport({ h: core.h, partZ: this.partRaw, nx, ny, res: core.res, edge: Math.max(rx, this.partRes || 0), intended: this.intended });
     this.excess = excess;
+    const spots = job.spots ? leftoverSpots({ mask, excess, h: core.h, partZ: this.partRaw, nx, ny, rx, ry, xmin: stock.xmin, ymin: stock.ymin }) : null;
     const timing = { cut: 0, rapid: 0, dwell: 0 };
     for (let k = 0; k < tl.length; k++) timing[tl.pi[k] < 0 ? 'dwell' : job.entries[tl.ei[k]].moves[tl.mi[k]] !== 0 ? 'cut' : 'rapid'] += tl.t1[k] - tl.t0[k];
-    return { gouges, clamps: this.clamps, holder: this.holder, shank: this.shank, leftover: { walls, floors }, timing, resolution: core.res };
+    return { gouges, clamps: this.clamps, holder: this.holder, shank: this.shank, leftover: { walls, floors }, spots, timing, resolution: core.res };
   }
 }

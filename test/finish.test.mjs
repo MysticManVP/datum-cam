@@ -110,8 +110,8 @@ console.log(`generation ${genMs} ms: ${JSON.stringify(times)}`);
 // ---- 2. 2D Contour: 'outer' (default) output must not change; 'levels' cuts every flat height
 const outer = gen('contour2d', {});
 const outerExplicit = gen('contour2d', { walls: 'outer' });
-// recorded from the engine before the 'walls' option existed: the default profile must stay byte-identical
-const BEFORE = { count: 639, sum: 919223849 };
+// recorded when level steps became ramps (the finished stock stayed the same): the default profile must stay byte-identical
+const BEFORE = { count: 780, sum: 2400298245 };
 process.env.FINISH_PRINT && console.log(`contour2d outer: ${outer.length / 4} moves, checksum ${checksum(outer)}`);
 assert.equal(checksum(outerExplicit), checksum(outer), "walls:'outer' must equal the default");
 assert.equal(outer.length / 4, BEFORE.count, 'contour2d outer move count changed');

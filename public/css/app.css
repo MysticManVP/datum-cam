@@ -241,6 +241,7 @@ table.grid tr.amber td { color: var(--yellow); }
 .simbar button { white-space: nowrap; }
 .simbar .on { color: var(--accent); }
 .simbar.busy > :not(.simtitle, #simClose) { display: none; }
+.simbar.busy { top: auto; width: auto; min-width: 240px; padding: 4px 6px 4px 12px; } /* top: .busy (the loading pill) would stretch it over the whole view */
 #simFound { font-weight: 600; font-size: 11.5px; }
 #simFound.ok { color: var(--green); }
 #simFound.warn { color: var(--yellow); }
@@ -307,6 +308,14 @@ table.grid { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.grid th { text-align: left; color: var(--dim); font-weight: 600; padding: 5px; font-size: 10.5px; border-bottom: 1px solid var(--line2); }
 table.grid td { padding: 2px 3px; border-bottom: 1px solid var(--line); }
 table.grid td input, table.grid td select { width: 100%; padding: 3px 6px; }
+table.grid td input[type=checkbox] { width: auto; }
+.tool-check td { vertical-align: top; min-width: 58px; } .tool-check td:first-child { min-width: 0; padding-top: 7px; }
+.tool-check small { display: block; color: var(--dim); font-size: 10.5px; padding: 2px 6px 4px; }
+.modal input.guess { border-color: var(--yellow); color: var(--yellow); } .guess-key { color: var(--yellow); font-weight: 600; }
+.add-ways { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.add-ways button { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; height: auto; padding: 16px; text-align: left; white-space: normal; }
+.add-ways small { color: var(--muted); line-height: 1.45; font-weight: 400; }
+.modal textarea { box-sizing: border-box; } .modal summary { cursor: pointer; font-size: 12.5px; color: var(--accent); }
 .plan-op { display: flex; gap: 10px; align-items: center; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--r-sm); margin-bottom: 4px; background: var(--panel2); }
 .plan-op .ic { color: var(--accent); }
 .plan-op small { color: var(--muted); display: block; }

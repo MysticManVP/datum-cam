@@ -10,14 +10,14 @@ Read this whole file first. It covers what the project is, how the owner wants y
 - It is an Electron app with an Express server (`server/`) and a Three.js front end (`public/js/`). Toolpath generation runs in a worker (`public/js/cam/`).
 - The AI features call the Claude Code CLI and the Codex CLI with the user's subscription logins. They never use paid API keys.
 - **Repo:** `github.com/MysticManVP/datum-cam` (public, so the in-app updater can read releases without a login). It was under another account name until Dec 2026; the updater uses the repository number, so a rename can't break or hijack it.
-- **Latest release:** v2.8.1 (custom G-code keeps its lines, safer imports; v2.8.0 added safe start and resume, results-first simulation in a worker, one file per operation; v2.7.2 added Gemini usage bars; v2.7.1 fixed CAD machines; v2.7.0 added the Add Machine wizard and Fusion export). §6 describes v2.2.0 and is kept for background; newer changes are in `release-notes/`.
+- **Latest release:** v2.9.0 (ramps instead of plunges, AI plan check, tools from a store link, the AI only uses the user's cutters; v2.8.1: custom G-code keeps its lines, safer imports; v2.8.0 added safe start and resume, results-first simulation in a worker, one file per operation; v2.7.2 added Gemini usage bars; v2.7.1 fixed CAD machines; v2.7.0 added the Add Machine wizard and Fusion export). §6 describes v2.2.0 and is kept for background; newer changes are in `release-notes/`.
 
 ### Key files
 | Area | Files |
 |---|---|
 | Desktop shell | `electron/main.js`. It passes `mode` (installed / portable / dev) to the server. The packaged app prefers port 47831. |
 | Server | `server/index.js`, `server/ai.js`, `server/ncsender.js`, `server/update.js` (updater) |
-| UI / logic | `public/js/app.js` (job tools block near the end: review, undo/redo, search, Strategy Lab), `strategylab.js`, `replay.js` (GPU replay), `viewer.js`, `sim.js`, `checks.js` (clamp, export and G-code safety checks), `ops.js`, `post.js`, `order.js`, `tools.js`, `templates.js`, `machinemodel.js`, `updater.js`, `ncsender.js`, `loaders.js` |
+| UI / logic | `public/js/app.js` (job tools block near the end: review, undo/redo, search, Strategy Lab), `strategylab.js`, `planfix.js` (simulate-and-fix loop for new AI plans; `checkNewPlan` in `app.js` runs it), `toolimport.js` (tools from a shop link; `server/toolpage.js` reads the page, `electron/browse.js` is the hidden-window fallback), `replay.js` (GPU replay), `viewer.js`, `sim.js`, `checks.js` (clamp, export and G-code safety checks), `ops.js`, `post.js`, `order.js`, `tools.js`, `templates.js`, `machinemodel.js`, `updater.js`, `ncsender.js`, `loaders.js` |
 | Display (new in v2.2) | `public/js/display/cadmesh.js`, `edges.js`, `simedges.js` |
 | CAD machines | `public/js/machinecad.js` (part tree, upright, motion, travel, rig), `machinewizard.js` (wizard), `cadworker.js` (STEP off the main thread), `fusion/DatumCAMExport/` (read-only Fusion script), `server/fusion.js` (installs it). Shapes are cached in IndexedDB `machineCad`; settings are in `state.machine.cad`. |
 | Build / release | `package.json` (electron-builder config), `.github/workflows/release.yml`, `release-notes/vX.Y.Z.md` |
