@@ -10,7 +10,13 @@ import { DEFAULT_TOOLS } from '../public/js/tools.js';
 
 if (!process.argv.some(a => a.startsWith('--part='))) { // the whole test: split over a few processes
   const N = Math.max(1, Math.min(5, os.cpus().length - 1));
-  const codes = await Promise.all(Array.from({ length: N }, (_, i) => new Promise(r => spawn(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2), `--part=${i + 1}/${N}`], { stdio: 'inherit' }).on('exit', r))));
+  // a toolpath that never finishes must fail the test, not sit there filling the memory
+  const codes = await Promise.all(Array.from({ length: N }, (_, i) => new Promise(r => {
+    const p = spawn(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2), `--part=${i + 1}/${N}`], { stdio: 'inherit' });
+    const t = setTimeout(() => { console.log(`FAIL part ${i + 1}/${N} did not finish in 4 minutes`); p.kill('SIGKILL'); }, 240000);
+    p.on('exit', c => { clearTimeout(t); r(c); });
+  })));
+  console.log(codes.every(c => c === 0) ? `all ${N} parts passed` : `${codes.filter(c => c !== 0).length} of ${N} parts FAILED`);
   process.exit(codes.some(c => c !== 0) ? 1 : 0);
 }
 const list = process.argv.includes('--list');

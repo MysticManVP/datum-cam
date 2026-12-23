@@ -1383,7 +1383,7 @@ function surfaceDistance(fp) {
   // Dijkstra over the domain, 8-neighbour, 3D edge length -> constant-scallop offsets.
   const g = fp.Cl, { nx, ny, res } = g, N = nx * ny;
   const dist = new Float32Array(N).fill(Infinity);
-  const heap = new MinHeap(N);
+  const heap = new MinHeap(N), done = new Uint8Array(N); // each cell is settled once
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i;
     if (!fp.domain[k]) continue;
@@ -1394,7 +1394,8 @@ function surfaceDistance(fp) {
   const nb = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
   while (heap.size) {
     const [k, d] = heap.pop();
-    if (d > dist[k]) continue;
+    if (done[k]) continue;
+    done[k] = 1;
     const i = k % nx, j = (k / nx) | 0;
     for (const [di, dj] of nb) {
       const ii = i + di, jj = j + dj;
@@ -1402,7 +1403,8 @@ function surfaceDistance(fp) {
       const kk = jj * nx + ii;
       if (!fp.domain[kk]) continue;
       const dz = g.data[kk] - g.data[k];
-      const nd = d + Math.sqrt((di * di + dj * dj) * res * res + dz * dz);
+      // rounded like the stored value: comparing the exact one made equal distances look shorter, and the queue grew without end
+      const nd = Math.fround(d + Math.sqrt((di * di + dj * dj) * res * res + dz * dz));
       if (nd < dist[kk]) { dist[kk] = nd; heap.push(kk, nd); }
     }
   }
