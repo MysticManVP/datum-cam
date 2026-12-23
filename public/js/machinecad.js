@@ -66,7 +66,7 @@ const STEP_TYPES = new Set(['NEXT_ASSEMBLY_USAGE_OCCURRENCE', 'PRODUCT_DEFINITIO
 // -> { list: [{ name, parent }], solids: [node index of each solid, in the order the STEP reader returns them] }
 export function parseStepTree(text) {
   const E = new Map(), of = {};
-  for (const m of text.matchAll(/#(\d+)\s*=\s*([A-Z_0-9]+)\s*\(((?:'(?:[^']|'')*'|[^';])*)\)\s*;/g)) {
+  for (const m of text.matchAll(/#(\d+)\s*=\s*([A-Z_0-9]+)\s*\(((?:'[^']*'|[^';])*)\)\s*;/g)) {
     if (!STEP_TYPES.has(m[2])) continue;
     E.set(m[1], { type: m[2], body: m[3] }); (of[m[2]] ||= []).push(m[1]);
   }
@@ -144,7 +144,7 @@ export function machineFromExport(files, file) {
     return new Type(buf.slice(at, at + n * 4));
   };
   const meshes = j.meshes.map(m => {
-    if (!j.nodes[m.node]) throw new Error('The machine file has a damaged part tree');
+    if (!Number.isInteger(m.node) || !j.nodes[m.node]) throw new Error('The machine file has a damaged part tree');
     const pos = part(Float32Array, m.pos, m.nv * 3), nor = m.nor == null ? null : part(Float32Array, m.nor, m.nv * 3), idx = part(Uint32Array, m.idx, m.nt * 3);
     for (const i of idx) if (i >= m.nv) throw new Error('The machine file has a damaged shape. Export it again');
     return { node: m.node, name: String(m.name || ''), pos, nor, idx, box: boxOf(pos) };

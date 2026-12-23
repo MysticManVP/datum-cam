@@ -28,12 +28,15 @@ if (process.env.DATUM_REQUEST_LOG) {
 // Only this computer's own addresses (blocks DNS rebinding: a website whose name points at 127.0.0.1).
 app.use((req, res, next) => {
   if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '')) return res.status(403).type('text').send('Forbidden host');
+  res.set('Content-Security-Policy', "frame-ancestors 'none'"); // other pages may not embed the app
   next();
 });
 // Only this app's own page may call the API (blocks other websites from using your AI login).
 app.use('/api', (req, res, next) => {
   const origin = req.get('origin');
   if (origin && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return res.status(403).json({ error: 'Forbidden origin' });
+  // a plain link or image on another website sends no Origin, but browsers still mark where it came from
+  if (/^(cross-site|same-site)$/.test(req.get('sec-fetch-site') || '')) return res.status(403).json({ error: 'Forbidden origin' });
   if (req.method === 'POST' && !req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
   next();
 });

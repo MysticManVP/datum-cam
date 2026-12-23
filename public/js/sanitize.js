@@ -5,15 +5,17 @@
 
 const finite = (v, def) => { const n = Number(v); return v !== '' && v !== null && v !== undefined && Number.isFinite(n) ? n : def; };
 export const cleanName = (s, max = 80) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
+// Custom G-code: the line breaks are part of the program. Joining lines would drop every command after a ";" comment.
+const cleanCode = s => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').slice(0, 200000);
 export const safeId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) ? id : null;
 const oneOf = (v, list, def) => list.includes(v) ? v : def;
 const nums = (a, n, def) => Array.isArray(a) && a.length >= n ? a.slice(0, n).map((v, i) => finite(v, def[i])) : def;
 
 // A parameter value: numbers, short strings ('auto', option names), booleans, or point lists.
-function cleanValue(v) {
+function cleanValue(v, key) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v === 'boolean' || v === null) return v;
-  if (typeof v === 'string') return cleanName(v, 2000); // custom G-code text can be long
+  if (typeof v === 'string') return key === 'manualText' ? cleanCode(v) : cleanName(v, 2000);
   if (Array.isArray(v)) return v.slice(0, 5000).map(p => Array.isArray(p) ? p.slice(0, 3).map(x => finite(x, 0)) : finite(p, 0));
   return null;
 }
@@ -31,7 +33,7 @@ export function cleanFeeds(f) {
 export function cleanOp(op, ops, newId) {
   if (!op || typeof op !== 'object' || !Object.hasOwn(ops, op.type)) return null;
   const allowed = new Set(ops[op.type].params.map(p => p.key)), params = {};
-  for (const [k, v] of Object.entries(op.params || {})) if (allowed.has(k)) params[k] = cleanValue(v);
+  for (const [k, v] of Object.entries(op.params || {})) if (allowed.has(k)) params[k] = cleanValue(v, k);
   return {
     id: safeId(op.id) || newId(), type: op.type, name: cleanName(op.name) || ops[op.type].name,
     toolId: safeId(op.toolId), params, feeds: cleanFeeds(op.feeds), feedsAuto: op.feedsAuto !== false,
@@ -85,10 +87,30 @@ function plain(obj, depth) {
   }
   return o;
 }
+const TOOL_NUMBERS = ['diameter', 'cornerRadius', 'angle', 'pitch', 'flutes', 'fluteLength', 'shankDiameter', 'stickout', 'tipDiameter'];
+const onlyNumbers = (o, keys) => { for (const k of keys) if (k in o) { const n = finite(o[k], null); if (n === null || typeof o[k] === 'boolean') delete o[k]; else o[k] = n; } };
 export function cleanTool(t, types, newId) {
   if (!t || typeof t !== 'object' || !types.includes(t.type)) return null;
   const o = plain(t, 1);
   o.id = safeId(t.id) || newId();
+  onlyNumbers(o, TOOL_NUMBERS);
+  if (o.holder && typeof o.holder === 'object') onlyNumbers(o.holder, ['diameter', 'length']); else delete o.holder;
+  // the tool number is written into the program (T1 M6), so it must be a plain whole number
+  const number = typeof o.number === 'boolean' ? null : finite(o.number, null);
+  if (Number.isInteger(number) && number > 0) o.number = number; else delete o.number;
   if (!(o.diameter > 0)) return null;
   return o;
 }
+// A whole library: tools without a usable number get the next free one.
+export function cleanTools(list, types, newId) {
+  const tools = list.map(t => cleanTool(t, types, newId)).filter(Boolean);
+  let next = Math.max(0, ...tools.map(t => t.number || 0));
+  for (const t of tools) if (!t.number) t.number = ++next;
+  return tools;
+}
+
+// Raw G-code steps: only the user may write or change them, never the AI.
+export const isRawCode = (type, ...params) => type === 'manual' && params.some(p => p?.manualKind === 'custom code');
+// How many raw G-code steps a project or template file brings in.
+export const countRawCode = p => [...(Array.isArray(p?.ops) ? p.ops : []), ...(Array.isArray(p?.setups) ? p.setups : []).flatMap(s => Array.isArray(s?.ops) ? s.ops : [])]
+  .filter(o => isRawCode(o?.type, o?.params)).length;

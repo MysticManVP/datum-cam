@@ -49,7 +49,7 @@ export async function streamAI({ provider, prompt, images = [], model, onEvent =
 export const STATUS_RULE = `Before the JSON, write 3-8 short progress lines (no braces), each on its own line starting with "STATUS: " describing what you are checking or deciding, e.g. "STATUS: Found 4 through holes, planning drilling". Then output the JSON object.`;
 
 const opCatalog = () => 'Heights: "clearance" and "retract" are distances in mm ABOVE THE TOP OF THE STOCK AND CLAMPS (defaults 10 and 4), not absolute Z. Leave them out unless there is a reason. Clamp height is already added automatically, and clearance must fit in the machine\'s roomAboveStockTop. "top" and "bottom" are absolute Z.\n' + Object.entries(OPS).map(([k, o]) =>
-  `- ${k} (${o.name}, ${o.group}): ${o.desc}. Tool types: ${o.tools.join('/')}. Params: ${o.params.filter(p => p.type !== 'points').map(p => p.key + (p.options ? `[${p.options.join('|')}]` : '')).join(', ')}`).join('\n');
+  `- ${k} (${o.name}, ${o.group}): ${o.desc}. Tool types: ${o.tools.join('/')}. Params: ${o.params.filter(p => p.type !== 'points').map(p => p.key + (p.options ? `[${p.options.filter(v => v !== 'custom code').join('|')}]` : '')).join(', ')}`).join('\n');
 
 export function machinePrompt({ stats, units, upAxis, notes }) {
   return `You are a CNC machine expert helping configure CAM software.

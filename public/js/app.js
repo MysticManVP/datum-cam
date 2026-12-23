@@ -9,7 +9,7 @@ import { StockView, SimClient, COMPARE_LEGEND } from './sim.js';
 import { Timeline } from './cam/stockcore.js';
 import { requireComplete, inspectMotion, travelCheck } from './checks.js';
 import { threadForHole } from './cam/threads.js';
-import { cleanProject, cleanTool, cleanName, cleanFeeds } from './sanitize.js';
+import { cleanProject, cleanTool, cleanTools, cleanName, cleanFeeds, isRawCode, countRawCode } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial } from './strategylab.js';
 import { stockReplay } from './replay.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
@@ -224,7 +224,7 @@ async function restore() {
   try {
     const old = JSON.parse(localStorage.getItem('aicam.v1') || 'null');   // single-project format from earlier versions
     const g = JSON.parse(localStorage.getItem('datum.global') || 'null') || old;
-    if (g && Array.isArray(g.tools)) { g.tools = g.tools.map(t => cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid())).filter(Boolean); if (!g.tools.length) delete g.tools; }
+    if (g && Array.isArray(g.tools)) { g.tools = cleanTools(g.tools, Object.keys(TOOL_TYPES), () => 'T' + uid()); if (!g.tools.length) delete g.tools; }
     if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) } }
       : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
     if (state.machine.cad) machineCad = await store.get('machineCad') || null;
@@ -646,7 +646,7 @@ function renderTree() {
   state.ops.forEach((op, i) => {
     const tool = toolById(op.toolId);
     const st = op.status === 'ok' ? (!op.moves?.length ? 'err' : op.warnings?.length ? 'warn' : 'ok') : (op.status === 'running' || op.status === 'fixing') ? 'run' : op.status === 'error' ? 'err' : '';
-    const n = node(`<i class="state ${st}"></i>${icon(OPS[op.type]?.icon, 16, 'type')}<span class="nm">${esc(op.name)}</span><span class="meta">${toolless(op) ? '' : 'T' + (tool?.number ?? '?')}</span>
+    const n = node(`<i class="state ${st}"></i>${icon(OPS[op.type]?.icon, 16, 'type')}<span class="nm">${esc(op.name)}</span><span class="meta">${toolless(op) ? '' : 'T' + esc(tool?.number ?? '?')}</span>
       <span class="acts"><button class="ghost" data-a="eye" title="Show/hide">${icon(op.visible === false ? 'eyeOff' : 'eye', 15)}</button><button class="ghost" data-a="up" title="Move up">${icon('up', 15)}</button><button class="ghost" data-a="down" title="Move down">${icon('down', 15)}</button><button class="ghost" data-a="dup" title="Duplicate">${icon('copy', 15)}</button><button class="ghost" data-a="del" title="Delete">${icon('trash', 15)}</button></span>`,
     1, state.selected === op.id, () => select(op.id), 'op');
     n.querySelectorAll('[data-a]').forEach(b => b.onclick = e => {
@@ -708,7 +708,7 @@ function renderOpProps(P, op) {
     const compatible = state.tools.filter(t => def.tools.includes(t.type));
     const others = state.tools.filter(t => !def.tools.includes(t.type));
     body += `<div class="fields"><label>Tool</label><select id="f_tool" class="wide" style="grid-column:1/-1">${[...compatible, ...others].map(t => `<option value="${esc(t.id)}" ${t.id === op.toolId ? 'selected' : ''}>${esc(toolLabel(t))} — ${esc(t.name || '')}${def.tools.includes(t.type) ? '' : ' (not typical)'}</option>`).join('')}</select></div>`;
-    if (tool) body += `<div class="box tool-card">${icon('tools', 22)}<div><b>${esc(tool.name || toolLabel(tool))}</b><div class="meta" style="color:var(--muted);font-size:12px">${TOOL_TYPES[tool.type]} · Ø${tool.diameter} · ${tool.flutes || '?'} flutes · flute ${tool.fluteLength || '?'} mm</div></div></div>`;
+    if (tool) body += `<div class="box tool-card">${icon('tools', 22)}<div><b>${esc(tool.name || toolLabel(tool))}</b><div class="meta" style="color:var(--muted);font-size:12px">${TOOL_TYPES[tool.type]} · Ø${esc(tool.diameter)} · ${esc(tool.flutes || '?')} flutes · flute ${esc(tool.fluteLength || '?')} mm</div></div></div>`;
     const f = op.feeds || {};
     const fp = [
       { key: 'rpm', label: 'Spindle speed', unit: 'rpm' }, { key: 'feed', label: 'Cutting feed', unit: 'mm/min' },
@@ -1845,7 +1845,7 @@ function openMachineDialog() {
         <textarea id="mDesc" rows="3" style="width:100%;margin:8px 0" placeholder="e.g. my machine is a PrintNC with 330x330mm and 150mm Z and I use grblHAL">${esc(m.description || '')}</textarea>
         <button class="primary" id="mDescribe">${icon('spark', 15)}Set up my machine</button>
         <p style="margin-top:8px">${aiName()} fills in the ${useCadModel() ? 'controller and safe cutting limits. Your travel and bed height stay as they are in your CAD machine.' : 'travel, controller and safe cutting limits.'} You can change anything on the right.</p></div>
-      ${ai ? `<div class="ai-card"><p><b>${esc(ai.name || m.name)}</b> · ${esc(ai.machineType || '')} · confidence ${Math.round((ai.confidence || 0) * 100)}%</p>${ai.travel ? `<p>Travel ${ai.travel.x} × ${ai.travel.y} × ${ai.travel.z} mm</p>` : ''}${ai.toolChange ? `<p><b>Tool changes:</b> ${esc(ai.toolChange)}</p>` : ''}<p>${esc(ai.notes || '')}</p>
+      ${ai ? `<div class="ai-card"><p><b>${esc(ai.name || m.name)}</b> · ${esc(ai.machineType || '')} · confidence ${Math.round((ai.confidence || 0) * 100)}%</p>${ai.travel ? `<p>Travel ${esc(ai.travel.x)} × ${esc(ai.travel.y)} × ${esc(ai.travel.z)} mm</p>` : ''}${ai.toolChange ? `<p><b>Tool changes:</b> ${esc(ai.toolChange)}</p>` : ''}<p>${esc(ai.notes || '')}</p>
         ${ai.scaleLooksWrong ? `<p class="warn-txt">The AI thinks the model scale is wrong — try units: ${esc(ai.suggestedUnits)}</p>` : ''}${ai.upAxisLooksWrong ? '<p class="warn-txt">The AI thinks the up-axis is wrong — try switching Y/Z.</p>' : ''}</div>` : ''}
       <h5>SIMPLE MODEL FROM A PICTURE</h5>
       <div class="ai-card" id="mSimple">
@@ -2267,6 +2267,7 @@ function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr } = {}) {
   for (const o of plan.operations) {
     if (!OPS[o.type]) continue;
     if (o.type === 'chamfer2d' && !deburr) continue;
+    if (isRawCode(o.type, o.params)) { toast('Skipped a step where the AI tried to write its own G-code', 'warn'); continue; }
     const toolId = idMap[o.toolId] || (toolById(o.toolId) ? o.toolId : null) || state.tools.find(t => t.number === Number(String(o.toolId).replace(/\D/g, '')))?.id;
     const op = addOp(o.type, { name: o.name, toolId, params: cleanParams(o.type, o.params), feeds: o.feeds, reason: o.reason, noSelect: true, noGenerate: true });
     if (op) added.push(op);
@@ -2425,6 +2426,11 @@ function templateMenu(anchor) {
   m.style.left = Math.min(r.left, innerWidth - 320) + 'px'; m.style.top = r.bottom + 4 + 'px';
   setTimeout(() => document.addEventListener('click', closeMenus, { once: true }), 0);
 }
+// Files from someone else can bring their own G-code, which goes into the program as it is.
+function warnRawCode(p) {
+  const n = countRawCode(p);
+  if (n) toast(`This file has ${n} custom G-code step${n === 1 ? '' : 's'}. Read ${n === 1 ? 'it' : 'them'} before you run the program.`, 'warn');
+}
 function askApplyTemplate(tpl) {
   if (!state.part) return toast('Load a part first', 'warn');
   if (!state.ops.length) return applyTemplate(tpl, 'append');
@@ -2446,8 +2452,10 @@ async function applyTemplate(tpl, mode = 'append') {
     if (o.tool) {
       let t = findMatchingTool(state.tools, o.tool);
       if (!t) {
-        const d = Number(o.tool.diameter);
-        t = { flutes: 2, fluteLength: d * 3, shankDiameter: d, material: 'carbide', ...o.tool, id: 'T' + uid(), number: Math.max(0, ...state.tools.map(x => x.number || 0)) + 1 };
+        const spec = cleanTool(o.tool, Object.keys(TOOL_TYPES), uid); // templates can come from someone else's file
+        if (!spec) { warnings.push(`Skipped “${o.name}”: its tool is not usable`); continue; }
+        const d = spec.diameter;
+        t = { flutes: 2, fluteLength: d * 3, shankDiameter: d, material: 'carbide', ...spec, id: 'T' + uid(), number: Math.max(0, ...state.tools.map(x => x.number || 0)) + 1 };
         state.tools.push(t); newTools.push(t);
       }
       toolId = t.id;
@@ -2464,6 +2472,7 @@ async function applyTemplate(tpl, mode = 'append') {
   const bits = [`Applied “${template.name}”: ${added.length} operation${added.length === 1 ? '' : 's'}`];
   if (newTools.length) bits.push(`${newTools.length} new tool${newTools.length === 1 ? '' : 's'} added to the library`);
   toast(bits.join(' · '), 'ok');
+  warnRawCode(template);
   if (resets.length) toast('Reset to automatic: ' + resets.join(', '), 'warn');
   for (const w of warnings) toast(w, 'warn');
   if (added.length) await generateAll();
@@ -2541,14 +2550,14 @@ async function sendChat(text) {
     panel.close();
     const j = r.json;
     if (!j) { addChat('ai', r.text); return; }
-    const { done } = applyActions(j.actions || [], { allowChamfer: /chamfer|deburr|bevel/i.test(text) });
+    const { done } = applyActions(j.actions || [], { allowMachine: true, allowChamfer: /chamfer|deburr|bevel/i.test(text) });
     addChat('ai', j.reply || '(no reply)', done.length ? '✓ ' + done.join(' · ') : '');
   } catch (e) {
     panel.close();
     addChat('sys', e.cancelled ? 'Stopped.' : 'Error: ' + e.message);
   }
 }
-function applyActions(actions, { generate = true, allowChamfer = false } = {}) {
+function applyActions(actions, { generate = true, allowChamfer = false, allowMachine = false } = {}) {
   const done = [];
   const touched = new Set();
   const idMap = {};
@@ -2558,6 +2567,7 @@ function applyActions(actions, { generate = true, allowChamfer = false } = {}) {
       if (a.action === 'addTool') { Object.assign(idMap, addToolsFrom([a.tool])); done.push(`added tool ${a.tool?.name || ''}`); }
       else if (a.action === 'update') {
         const op = opById(a.id); if (!op) continue;
+        if (isRawCode(op.type, op.params, a.params)) { done.push(`left ${op.name} alone (only you can edit G-code)`); continue; }
         if (a.name) op.name = cleanName(a.name) || op.name;
         if (a.toolId && toolById(tid(a.toolId))) op.toolId = tid(a.toolId);
         if (a.params) op.params = { ...op.params, ...cleanParams(op.type, a.params) };
@@ -2565,14 +2575,14 @@ function applyActions(actions, { generate = true, allowChamfer = false } = {}) {
         touched.add(op); done.push(`updated ${op.name}`);
       } else if (a.action === 'add' && a.op && OPS[a.op.type]) {
         if (a.op.type === 'chamfer2d' && !state.settings.deburr && !allowChamfer) continue;
-        if (a.op.type === 'manual' && a.op.params?.manualKind === 'custom code') continue; // the AI never writes raw G-code into a program
+        if (isRawCode(a.op.type, a.op.params)) continue; // the AI never writes raw G-code into a program
         const op = addOp(a.op.type, { ...a.op, toolId: tid(a.op.toolId), params: cleanParams(a.op.type, a.op.params), after: a.after, noSelect: true, noGenerate: true });
         if (op) { touched.add(op); done.push(`added ${op.name}`); }
       } else if (a.action === 'delete') { const op = opById(a.id); if (op) { deleteOp(op.id); touched.delete(op); done.push(`deleted ${op.name}`); } }
       else if (a.action === 'reorder' && Array.isArray(a.ids)) {
         const order = [...new Set(a.ids.map(opById).filter(Boolean))]; // an id listed twice must not duplicate the op
         state.ops = [...order, ...state.ops.filter(o => !order.includes(o))]; done.push('reordered');
-      } else if (a.action === 'machine' && a.limits) {
+      } else if (a.action === 'machine' && a.limits && allowMachine) { // only when the user asked in the chat, never from an automatic fix
         for (const [k, v] of Object.entries(a.limits)) {
           if (!Object.hasOwn(state.machine.limits, k)) continue;
           if (k === 'controller') { if (Object.hasOwn(POSTS, v)) state.machine.limits.controller = v; }
@@ -2750,7 +2760,7 @@ function showToolChecklist(entries) {
           : 'The program pauses. Swap the bit, re-zero Z only (don’t touch X/Y), press Resume.';
   const secs = g => g.list.reduce((a, e) => a + (e.op.stats?.seconds || 0), 0);
   const html = `<h2 style="margin:0 0 4px">${esc(activeProject()?.name || 'Job')} — tool changes</h2><p class="muted-p">${groups.length} tool(s), ${groups.length - 1} change(s). Total ≈ ${fmtTime(groups.reduce((a, g) => a + secs(g), 0))}</p>
-    ${groups.map((g, i) => `<div class="tc-step"><div class="tc-n">${i + 1}</div><div><b>T${g.tool.number} · ${esc(toolLabel(g.tool))} ${esc(g.tool.name || '')}</b><p>${esc(step(g, i))}</p><small>${g.list.map(e => esc(e.op.name)).join(' · ')} — about ${fmtTime(secs(g))}</small></div><input type="checkbox" title="done" /></div>`).join('')}`;
+    ${groups.map((g, i) => `<div class="tc-step"><div class="tc-n">${i + 1}</div><div><b>T${esc(g.tool.number)} · ${esc(toolLabel(g.tool))} ${esc(g.tool.name || '')}</b><p>${esc(step(g, i))}</p><small>${g.list.map(e => esc(e.op.name)).join(' · ')} — about ${fmtTime(secs(g))}</small></div><input type="checkbox" title="done" /></div>`).join('')}`;
   const dlg = modal({ title: 'Tool-change checklist', iconName: 'tools', narrow: true, body: `<div id="tcList">${html}</div>`, foot: `<button id="tcPrint">${icon('post', 14)}Print</button><button class="primary" id="tcOk">Done</button>` });
   dlg.querySelector('#tcOk').onclick = closeModal;
   // print from a hidden frame: pop-up windows are blocked in the desktop app
@@ -2783,15 +2793,16 @@ $('#btnOpenProject').onclick = () => {
     try {
       const o = JSON.parse(await fi.files[0].text());
       const id = uid();
-      const name = o.name || fi.files[0].name.replace(/\.datum\.json$|\.json$/i, '');
+      const name = cleanName(o.name || fi.files[0].name.replace(/\.datum\.json$|\.json$/i, ''), 60) || 'Project';
       // also accepts files saved by older versions (one setup per file)
       const proj = o.project || { stock: o.stock, material: o.material, ops: o.ops || [], chat: [], part: o.partFile ? { name: o.partFile.name, units: o.partFile.units, upAxis: o.partFile.upAxis, rotation: o.partFile.rotation } : null };
       const data = o.partData || o.partFile?.data;
-      if (data && proj.part) await store.put(partKey(id), { name: proj.part.name, blob: await (await fetch(data)).blob() });
+      if (typeof data === 'string' && data.startsWith('data:') && proj.part) await store.put(partKey(id), { name: proj.part.name, blob: await (await fetch(data)).blob() });
       localStorage.setItem('datum.project.' + id, JSON.stringify(proj));
       projects.list.push({ id, name });
       await switchProject(id);
       toast(`Opened ${name}`, 'ok');
+      warnRawCode(proj);
     } catch (e) { toast('Could not open project: ' + e.message, 'err'); }
   };
   fi.click();
@@ -3146,7 +3157,7 @@ function openSettings(section) {
         <label>Deburr / chamfer edges<small>Let the AI add chamfer passes (off: only when you ask)</small></label><input type="checkbox" data-s="deburr" ${s.deburr ? 'checked' : ''} />
         <label>Skip cuts in the air<small>Removes passes that never touch material (uses the stock left by earlier operations)</small></label><input type="checkbox" data-s="trimAir" ${s.trimAir !== false ? 'checked' : ''} />
         <label>Clamp clearance<small>Extra distance kept from clamps and keep-out zones</small></label><div class="unit"><input data-s="fixtureClearance" value="${esc(s.fixtureClearance)}" /><span>mm</span></div>
-      </div><p class="muted-p">🔒 Everything — projects, parts, tools — is stored on this computer and works offline. Only the AI features use the internet, through your own Claude / ChatGPT / Gemini login.</p></section>
+      </div><p class="muted-p">🔒 Everything — projects, parts, tools — is stored on this computer and works offline. The internet is used only for the AI features, through your own Claude / ChatGPT / Gemini login, and to check GitHub for updates.</p></section>
 
       <section id="sec-Machine & run time"><h5>MACHINE &amp; RUN TIME</h5><div class="fields">
         <label>Machine</label><button id="setMachine">${icon('machine', 14)}${esc(m.name)}…</button>
@@ -3263,7 +3274,7 @@ function openSettings(section) {
     const o = JSON.parse(await f.text());
     const raw = o.tools || o;
     if (!Array.isArray(raw)) throw new Error('Not a tool library file');
-    const list = raw.map(t => cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid())).filter(Boolean);
+    const list = cleanTools(raw, Object.keys(TOOL_TYPES), () => 'T' + uid());
     if (!list.length) throw new Error('No usable tools in this file');
     backupTools();
     state.tools = list; persist(); toast(`Imported ${list.length} tools`, 'ok'); openSettings('Tools & data');
@@ -3313,6 +3324,7 @@ async function importProjectsBundle(f) {
   }
   if (last) await switchProject(last);
   toast(`Imported ${o.projects.length} projects`, 'ok');
+  warnRawCode({ setups: o.projects.map(p => ({ ops: [...(p.project?.ops || []), ...(p.project?.setups || []).flatMap(s => s?.ops || [])] })) });
 }
 
 // ------------------------------------------------------------------ zero point wizard

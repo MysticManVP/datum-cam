@@ -93,6 +93,8 @@ export function fitArcs(points, tol = 0.005) {
 
 // Shared program builder. groups = [{ name, workOffset, wcs, entries }]; multi adds "Setup N" blocks and
 // operator pauses between groups (postSetups). A single group with multi=false is the classic postProcess.
+// The tool number becomes part of the program, so only a whole number may get in.
+const toolNo = t => { if (!Number.isInteger(t.number) || t.number < 0) throw new Error(`Tool “${t.name || ''}” needs a whole tool number`); return t.number; };
 function buildProgram(groups, opts, multi) {
   const P = POSTS[opts.post] || POSTS.grbl;
   const inch = opts.units === 'inch';
@@ -201,7 +203,7 @@ function buildProgram(groups, opts, multi) {
       const mode = opts.toolChange === 'probe' ? 'probe' : opts.toolChange === 'pause' ? 'pause' : opts.toolChange === 'm6' && P.toolChange === 'M6' ? 'm6' : (P.toolChange === 'M6' ? 'm6' : 'pause');
       if (lastTool !== null || opts.forceFirstToolChange) {
         retractTop(); // room to change the bit, and nothing slides sideways near the part
-        if (mode === 'm6') { out(`T${tool.number} M6`); if (P.toolLength) out(`G43 H${tool.number}`); }
+        if (mode === 'm6') { out(`T${toolNo(tool)} M6`); if (P.toolLength) out(`G43 H${toolNo(tool)}`); }
         else if (mode === 'probe') {
           const pr = { x: 0, y: 0, plate: 15, feed: 100, depth: 30, ...(opts.probe || {}) };
           const probeCmd = ['mach', 'uccnc', 'fanuc', 'haas'].includes(opts.post) ? 'G31' : 'G38.2';
@@ -217,7 +219,7 @@ function buildProgram(groups, opts, multi) {
           lines.push(cmt('Remove the touch plate, then press Resume'));
           out('M0');
         } else { lines.push(cmt(`TOOL CHANGE: load T${tool.number} ${tool.name || ''}, re-zero Z, then press Resume`)); out('M0'); }
-      } else if (mode === 'm6') { out(`T${tool.number} M6`); if (P.toolLength) out(`G43 H${tool.number}`); }
+      } else if (mode === 'm6') { out(`T${toolNo(tool)} M6`); if (P.toolLength) out(`G43 H${toolNo(tool)}`); }
       else lines.push(cmt(`Load T${tool.number} ${tool.name || ''}`));
       lastTool = tool.number;
       resetCur();
