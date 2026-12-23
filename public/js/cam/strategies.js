@@ -954,7 +954,7 @@ function holeList(ctx) {
       return { x: +p[0], y: +p[1], diameter: tool.diameter, top: q.top ?? (h > NEG ? h : stock.zmax), bottom: q.bottom ?? part.zmin, through: q.bottom == null };
     });
   }
-  let holes = ctx.holes || (ctx.holes = refineHoles(detectHoles(H, part), ctx.tris));
+  let holes = ctx.holes || (ctx.holes = ctx.findHoles ? ctx.findHoles() : refineHoles(detectHoles(H, part), ctx.tris));
   if (q.holeSelect === 'diameter range') holes = holes.filter(h => h.diameter >= (Number(q.minDia) || 0) && h.diameter <= (Number(q.maxDia) || 1e9));
   return holes.map(h => ({ ...h, top: q.top ?? h.top, bottom: q.bottom ?? h.bottom }));
 }
@@ -1132,11 +1132,12 @@ function circular(ctx) {
     let zPrev = top;
     for (const z of levelsFrom(top, h.bottom + q.axialLeave, q.stepdown)) {
       const rs = [];
-      for (let r = Math.min(rmax, Math.max(0.05, so * 0.5)); r < rmax - 1e-6; r += so) rs.push(r);
+      // the first ring as wide as it can be without leaving a post in the middle: a wide spiral gets down in far fewer turns
+      for (let r = Math.min(rmax, R * 0.8); r < rmax - 1e-6; r += so) rs.push(r);
       rs.push(rmax);
       rs.forEach((r, i) => passes.push({
         pts: with3(circleLoop(h.x, h.y, r, 0.2, q.direction !== 'conventional'), z), closed: true,
-        entry: i === 0 ? 'helix' : 'plunge', helix: { cx: h.x, cy: h.y, r: rs[0] }, zTop: zPrev,
+        entry: i === 0 ? 'helix' : 'plunge', helix: { cx: h.x, cy: h.y, r: rs[0], ring: i === 0 }, zTop: zPrev,
       }));
       zPrev = z;
     }

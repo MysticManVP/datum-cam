@@ -333,19 +333,20 @@ export function rampDescents(moves, { tool, grid, angle = 3 }) {
   return { moves: out, added, skipped };
 }
 
-function helix(cx, cy, r, zFrom, zTo, angleDeg) {
+// a0: start angle; ccw: turning direction; level: end with a flat circle
+function helix(cx, cy, r, zFrom, zTo, angleDeg, { a0 = 0, ccw = true, level = true } = {}) {
   const pts = [];
   const circ = 2 * Math.PI * Math.max(r, 0.05);
   const perRev = circ * Math.tan(Math.max(0.5, angleDeg) * Math.PI / 180);
   const revs = Math.max(1, (zFrom - zTo) / perRev);
   const steps = Math.ceil(revs * 48);
   for (let s = 0; s <= steps; s++) {
-    const a = (s / steps) * revs * 2 * Math.PI;
+    const a = a0 + (ccw ? 1 : -1) * (s / steps) * revs * 2 * Math.PI;
     pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a), zFrom - (zFrom - zTo) * (s / steps)]);
   }
   // finish with one level circle
-  for (let s = 1; s <= 48; s++) {
-    const a = revs * 2 * Math.PI + (s / 48) * 2 * Math.PI;
+  for (let s = 1; level && s <= 48; s++) {
+    const a = a0 + (ccw ? 1 : -1) * (revs * 2 * Math.PI + (s / 48) * 2 * Math.PI);
     pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a), zTo]);
   }
   return pts;
@@ -489,6 +490,9 @@ function leadArcs(loop, D, cl, trk, pass, needIn, needOut) {
  *   track: heightfield of the material still standing (mutated: gets stamped by the emitted cuts); needs tool.
  */
 export function link(passes, opts) {
+  // round holes: the ramp angle, but in a hole hardly wider than the cutter at least 0.1 x diameter per turn (Bore takes 0.25),
+  // or it would take hundreds of turns
+  const ringAngle = r => Math.max(opts.rampAngle ?? 3, Math.atan(0.1 * (opts.tool?.diameter || 0) / (2 * Math.PI * Math.max(r, 0.05))) * 180 / Math.PI);
   const moves = [];
   const { safeZ, retractZ, cl } = opts;
   const stayDown = opts.stayDown ?? 0;
@@ -536,6 +540,18 @@ export function link(passes, opts) {
         }
       }
     }
+    // the next level of a round hole: spiral straight on down from the ring that was just cut, without lifting
+    const hx = pass.helix;
+    if (!linked && cur && hx?.ring && entry === 'helix' && passes[pi - 1]?.helix && d2([passes[pi - 1].helix.cx, passes[pi - 1].helix.cy], [hx.cx, hx.cy]) < 1e-6 && cur[2] - pts[0][2] > 0.05) {
+      const at = Math.atan2(cur[1] - hx.cy, cur[0] - hx.cx), b = pass.pts[1], a = pass.pts[0];
+      const ccw = (a[0] - hx.cx) * (b[1] - hx.cy) - (a[1] - hx.cy) * (b[0] - hx.cx) > 0; // the same way round as the ring (climb / conventional)
+      const h = helix(hx.cx, hx.cy, hx.r, cur[2], pts[0][2], ringAngle(hx.r), { a0: at, ccw, level: false });
+      push(CUT, h[0]);
+      for (let k = 1; k < h.length; k++) push(RAMP, h[k]);
+      const on = nearestOnLoop(pass.pts, last), n = pass.pts.length;
+      pts = [on.p]; for (let k = 1; k <= n; k++) pts.push(pass.pts[(on.i + k) % n]); pts.push(on.p);
+      linked = true;
+    }
     const p0 = pts[0];
     if (!linked && cur && d2(cur, p0) < SAME_XY) {
       // same spot (spring passes, level steps): straight up / down, never lift
@@ -574,7 +590,7 @@ export function link(passes, opts) {
       };
       if (entry === 'helix' && pass.helix) {
         const { cx, cy, r } = pass.helix;
-        const h = helix(cx, cy, r, entryTop, p0[2], opts.rampAngle ?? 3);
+        const h = helix(cx, cy, r, entryTop, p0[2], pass.helix.ring ? ringAngle(r) : opts.rampAngle ?? 3);
         const sIdx = trk ? firstLow(h) : 0;
         const hs = h[sIdx], ab = sIdx ? Math.min(capTop, hs[2] + clear) : capTop;
         travel(hs);

@@ -79,7 +79,7 @@ The work envelope must lie inside the model bounding box and sit on/above the ta
 // The user's own cutters only, unless they asked for new ones.
 const OWN_TOOLS = 'These are the only cutters the user owns. Never invent, add or ask for another one, and never use an id that is not in the list. If something can\'t be machined with them, do what is possible, leave the rest out, and say which cutter would be needed.';
 
-export function planPrompt({ summary, material, machine, tools, quality, notes, stock, deburr, setup, newTools = false }) {
+export function planPrompt({ summary, material, machine, tools, quality, notes, stock, deburr, setup, newTools = false, draft = null, learned = '', findings = [], side = '' }) {
   return `You are an expert CNC machinist and CAM programmer. Plan a complete 3-axis machining strategy for this part.
 Attached: rendered views of the part (grey) inside the stock (orange box). +X red, +Y green, +Z up. Units mm. WCS coordinates below are the internal frame: part bounding box starts at (0,0,0); stock box = ${JSON.stringify(stock)}.${setup ? ` This is setup "${setup.name}" (work offset ${setup.workOffset}${setup.flipped ? ', part flipped for the second side' : ''}); plan only the operations for this setup.` : ''}
 
@@ -90,7 +90,7 @@ MATERIAL: ${material}
 QUALITY GOAL: ${quality}
 DEBURR / CHAMFER EDGES REQUESTED: ${deburr ? 'true' : 'false'}
 USER NOTES: ${notes || '(none)'}
-
+${learned ? `\nWHAT THIS USER LIKES (learned from earlier jobs; follow it where it fits this part, but the notes above, safety and the machine limits come first):\n${learned}\n` : ''}${findings.length ? `\nMEASURED BEFORE PLANNING (what the user's cutters can and can't reach):\n${findings.map(f => `- ${f}`).join('\n')}\n` : ''}${side ? `\nTHIS SIDE: ${side}\n` : ''}${draft ? `\nDRAFT PLAN made by fixed rules. It is complete and runs, so start from it: keep what is good, and improve the choice of operations, tools, order and parameters where you can do better for this part. Do not drop something it machines without a reason.\n${JSON.stringify({ operations: draft.operations, warnings: draft.warnings })}\n` : ''}
 MACHINE LIMITS (hard limits - never exceed): ${JSON.stringify(machine)}
 
 TOOL LIBRARY (${newTools ? 'use these ids; the user allows new cutters where the library has nothing suitable: propose them in "newTools" with id "N1", "N2"...' : `use these ids. ${OWN_TOOLS} Say it in "warnings"`}):
@@ -106,7 +106,8 @@ ${STATUS_RULE}
 JSON format:
 {"summary": string, "setupNotes": string (workholding, zeroing, warnings),
 ${newTools ? ' "newTools": [ {"id":"N1","number":int,"type":..., "diameter":mm, "flutes":int, "fluteLength":mm, "stickout":mm, "cornerRadius"?:mm, "angle"?:deg, "name":string} ],\n' : ''} "operations": [ {"type": one of [${Object.keys(OPS).join(', ')}], "name": string, "toolId": string, "params": {...}, "feeds": {"rpm":int,"feed":mm/min,"plunge":mm/min,"ramp":mm/min,"coolant":"off"|"mist"|"flood"|"air"}, "reason": string } ],
- "warnings": [string]}`;
+ "warnings": [string],
+ "remember": [string] (only lasting wishes about how this user likes to work that are clearly in USER NOTES and would hold for other parts too, each in a few words, e.g. "Never uses holding tabs". Nothing about this one part. Usually empty)}`;
 }
 
 export function chatPrompt({ message, context, history, newTools = false }) {

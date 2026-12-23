@@ -147,6 +147,15 @@ You can do any of it by telling the AI, for example *"make the panels 30% and gi
 
 **Exporting from Fusion:** in the wizard, click **Add the script to Fusion**. Then in Fusion go to *Utilities → Add-Ins → Scripts and Add-Ins*, pick **DatumCAMExport** and click **Run**. The script only reads your design and never changes it.
 
+### Planning
+
+- **Can I make this?** Before any toolpath, Datum CAM works out what your own cutters can reach, holders included. It lists what can't be made and what needs care (tight corners, tall walls, deep holes, thin walls, undercuts, parts too big for the machine) and names the cutter that would help.
+- **Plan the sides:** finds the fewest sides a part has to be cut from, makes a setup for each one, and can plan them all one after the other. Each side only cuts what the earlier ones could not reach.
+- **Instant plan:** a complete plan from fixed rules in a few seconds, without AI and offline. The AI gets the same plan as a draft to improve, and it is offered when the AI isn't available.
+- **Exact sizes from STEP and IGES:** holes and inside corners are read from the CAD faces instead of the mesh.
+- **Learns how you like things:** from what you change in plans, what you write in the notes box and which of the three plans you pick. Change the same thing twice and the instant plan does it by itself. See it, delete it or turn it off in *Settings → Learned*. It stays on this computer, and goes to your AI provider only as part of a plan request.
+- **Cutter load:** estimates how far the cutter bends along the path and lowers the feed only in the heavy spots. It is an estimate, so listen to your machine.
+
 ### Job tools
 
 The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
@@ -245,6 +254,8 @@ npx electron test/walkthrough.mjs --ai   # full job on the test part with a real
 | [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation, job tools |
 | [`public/js/strategylab.js`](public/js/strategylab.js), [`replay.js`](public/js/replay.js), [`checks.js`](public/js/checks.js) | Strategy Lab, GPU replay, safety checks |
 | [`public/js/planfix.js`](public/js/planfix.js) | Plan check: scoring a simulated plan and the AI fix loop |
+| [`partcheck.js`](public/js/partcheck.js), [`autoplan.js`](public/js/autoplan.js), [`learn.js`](public/js/learn.js) | "Can I make this?", the plan without AI, and what is learned from the user |
+| [`cam/makeable.js`](public/js/cam/makeable.js), [`sides.js`](public/js/cam/sides.js), [`cadfeatures.js`](public/js/cam/cadfeatures.js), [`load.js`](public/js/cam/load.js) | What the cutters can reach, which sides to cut from, exact CAD shapes, cutter load |
 | [`public/js/cam/stockcore.js`](public/js/cam/stockcore.js), [`simjob.js`](public/js/cam/simjob.js), [`stockmesh.js`](public/js/cam/stockmesh.js), [`simworker.js`](public/js/cam/simworker.js), [`public/js/sim.js`](public/js/sim.js) | Simulation: cutting the stock, findings, display mesh, the worker they run in, and the 3D view of it |
 | [`public/js/machinecad.js`](public/js/machinecad.js), [`machinewizard.js`](public/js/machinewizard.js), [`fusion/`](fusion/) | CAD machines: part tree, motion and travel; the Add Machine wizard; the Fusion export script |
 | [`public/js/post.js`](public/js/post.js), [`fileset.js`](public/js/fileset.js) | G-code post processors; splitting a job into files |

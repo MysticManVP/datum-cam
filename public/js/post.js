@@ -227,7 +227,11 @@ function buildProgram(groups, opts, multi) {
     spindleOn(Math.round(f.rpm || 10000));
     if (f.coolant === 'flood') out('M8'); else if (f.coolant === 'mist' || f.coolant === 'air') out('M7');
     const feedFor = t => t === 1 ? f.feed : t === 2 ? f.plunge : t === 3 ? (f.ramp || f.feed) : null;
+    // feed limits for heavy spots (load.js), in mm per turn; only if they belong to exactly these moves
+    const capList = entry.caps || (op.moves === moves ? op.caps : null), caps = capList && capList.length * 4 === moves.length ? capList : null;
+    let cap = 0;
     const addF = (parts, feed) => {
+      if (feed != null && cap > 0) feed = Math.max(1, Math.min(feed, cap * (f.rpm || 10000)));
       if (feed != null) { const F = fmt(feed * k, inch ? 2 : 0); if (F !== cur.f) { parts.push('F' + F); cur.f = F; } }
     };
     const emitLine = (t, mx, my, mz) => {
@@ -281,7 +285,7 @@ function buildProgram(groups, opts, multi) {
       else if (tapCy?.holes?.length) { const h = tapCy.holes[0]; approach(h.x, h.y, tapCy.safeZ ?? opts.safeZ ?? 10); }
     }
     for (let i = 0; i < nMoves; i += 4) {
-      const t = moves[i];
+      const t = moves[i]; cap = caps ? caps[i / 4] : 0;
       if (t === 4) {
         const s = moves[i + 1];
         out(`G4 P${P.dwell === 's' ? fmt(s, 2) : Math.round(s * 1000)}`);
@@ -289,7 +293,7 @@ function buildProgram(groups, opts, multi) {
       }
       if (useArcs && (t === 1 || t === 3) && i >= 4 && moves[i - 4] !== 4 && cur.x !== null && cur.g !== null) {
         let end = i;
-        while (end + 4 < moves.length && moves[end + 4] === t) end += 4;
+        while (end + 4 < moves.length && moves[end + 4] === t && (!caps || caps[(end + 4) / 4] === cap)) end += 4;
         if (end - i >= 8) { // at least 4 points including the start
           const pts = [];
           for (let j = i - 4; j <= end; j += 4) pts.push([moves[j + 1], moves[j + 2], moves[j + 3]]);
@@ -367,7 +371,9 @@ export function postSetups(groups, opts) {
 // Cycle time estimate in seconds, using the machine's real acceleration like a GRBL planner:
 // each corner limits the speed (junction deviation), and every move accelerates / decelerates.
 // dyn = { accel: {x,y,z} mm/s², junction: mm, factor: calibration multiplier }
+// dyn.caps: feed limits per move (mm per turn), as made by load.js
 export function estimateTime(moves, feeds, rapid = 5000, dyn = {}) {
+  const caps = dyn.caps && dyn.caps.length * 4 === moves.length ? dyn.caps : null;
   const ax = dyn.accel?.x || 500, ay = dyn.accel?.y || 500, az = dyn.accel?.z || 200;
   const jd = dyn.junction ?? 0.01;
   const segs = [];
@@ -379,7 +385,8 @@ export function estimateTime(moves, feeds, rapid = 5000, dyn = {}) {
     if (px !== null) {
       const dx = x - px, dy = y - py, dz = z - pz, L = Math.hypot(dx, dy, dz);
       if (L > 1e-6) {
-        const f = ty === 0 ? rapid : ty === 1 ? feeds.feed : ty === 2 ? feeds.plunge : (feeds.ramp || feeds.feed);
+        let f = ty === 0 ? rapid : ty === 1 ? feeds.feed : ty === 2 ? feeds.plunge : (feeds.ramp || feeds.feed);
+        if (caps && ty && caps[i / 4] > 0) f = Math.min(f, caps[i / 4] * (feeds.rpm || 10000));
         const ux = dx / L, uy = dy / L, uz = dz / L;
         // acceleration limited by the slowest axis taking part in the move
         const a = Math.min(Math.abs(ux) > 1e-9 ? ax / Math.abs(ux) : Infinity, Math.abs(uy) > 1e-9 ? ay / Math.abs(uy) : Infinity, Math.abs(uz) > 1e-9 ? az / Math.abs(uz) : Infinity);

@@ -76,7 +76,7 @@ export function revision(state, ops) {
 // An option with a problem shows it in red but can still be picked: it's a starting point to edit, and posting runs its
 // own checks.
 // same: options left out because they made exactly the same toolpaths as one shown.
-export function chooseTrial(rows, esc, fmt, same = []) {
+export function chooseTrial(rows, esc, fmt, same = [], usual = null) {
   const dlg = document.createElement('dialog');
   dlg.className = 'lab-dialog';
   dlg.innerHTML = `<form method="dialog">
@@ -97,7 +97,7 @@ export function chooseTrial(rows, esc, fmt, same = []) {
       const gap = baseline ? Math.round((times[i] / baseline - 1) * 100) : null;
       const delta = !i ? 'Reference' : gap === null ? '' : gap === 0 ? 'Within 1%' : `${Math.abs(gap)}% ${gap > 0 ? 'slower' : 'faster'}`;
       const verdict = r.block || (Math.abs(times[i] - fastest) < 0.5 ? 'Fastest' : 'No conflicts found');
-      return `<article><small>OPTION ${i + 1}</small><h3>${esc(r.name)}</h3><strong>${fmt(times[i])}</strong><small class="lab-delta">${delta}</small>
+      return `<article><small>OPTION ${i + 1}${r.name === usual ? ' · YOUR USUAL PICK' : ''}</small><h3>${esc(r.name)}</h3><strong>${fmt(times[i])}</strong><small class="lab-delta">${delta}</small>
         <div class="lab-bar"><i style="width:${100 * times[i] / scale}%"></i></div>
         <p class="${r.block ? 'bad-txt' : 'ok-txt'}">${esc(verdict)}</p>
         ${line('Operations', m.count)}${line('Tools / changes', `${m.tools} / ${m.changes}`)}${line('Cutting / rapid', `${fmt(t.cut)} / ${fmt(t.rapid)}`)}

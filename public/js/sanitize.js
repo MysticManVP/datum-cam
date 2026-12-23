@@ -52,6 +52,9 @@ const cleanFixtures = list => (Array.isArray(list) ? list : []).slice(0, 50).map
 }));
 const WORK_OFFSETS = ['G54', 'G55', 'G56', 'G57', 'G58', 'G59'];
 
+// Which side of the part a setup is for (Plan the sides)
+const cleanSide = s => s && typeof s === 'object' ? { id: oneOf(s.id, ['top', 'bottom', 'front', 'back', 'left', 'right'], 'top'), order: Math.max(0, Math.min(5, Math.round(finite(s.order, 0)))), of: Math.max(1, Math.min(6, Math.round(finite(s.of, 1)))), opposite: !!s.opposite, floor: finite(s.floor, null), note: cleanName(s.note, 900) } : null;
+
 // A saved project (localStorage or a project / bundle file). ctx: { ops, newId, defaultStock, origins }
 export function cleanProject(p, { ops, newId, defaultStock, origins }) {
   if (!p || typeof p !== 'object') return null;
@@ -69,7 +72,7 @@ export function cleanProject(p, { ops, newId, defaultStock, origins }) {
     id: safeId(su?.id) || newId(), name: cleanName(su?.name, 60) || 'Setup', workOffset: oneOf(su?.workOffset, WORK_OFFSETS, 'G54'),
     flipped: !!su?.flipped, rotation: nums(su?.rotation, 3, [0, 0, 0]), stock: cleanStock(su?.stock, defaultStock, origins),
     fixtures: cleanFixtures(su?.fixtures), placement: Array.isArray(su?.placement) ? nums(su.placement, 2, [0, 0]) : null,
-    selected: safeId(su?.selected) || 'setup', ops: opList(su?.ops),
+    selected: safeId(su?.selected) || 'setup', side: cleanSide(su?.side), ops: opList(su?.ops),
   }));
   return out;
 }

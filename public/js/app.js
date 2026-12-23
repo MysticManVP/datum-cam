@@ -13,6 +13,11 @@ import { cleanProject, cleanTool, cleanTools, cleanName, cleanFeeds, isRawCode, 
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial } from './strategylab.js';
 import { scoreOf, leftoverIssues, allowedActions, checkPlan } from './planfix.js';
 import { wantsNewTool, toolRows, toolsToAdd, TOOL_FIELDS } from './toolimport.js';
+import { checkPart, shopping, VERDICTS } from './partcheck.js';
+import { autoPlan } from './autoplan.js';
+import { SIDES } from './cam/sides.js';
+import { loadNote } from './cam/load.js';
+import * as learn from './learn.js';
 import { stockReplay } from './replay.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
 import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machinePhotoPrompt, machineWizardPrompt, planPrompt, planFixPrompt, chatPrompt, fixPrompt, toolPagePrompt, readToolPage } from './ai.js';
@@ -47,6 +52,7 @@ const state = {
     rigidity: 'hobby', accel: { x: 500, y: 500, z: 200 }, junction: 0.01, timeFactor: 1 },
   settings: { smartOrder: true, trimAir: true, safeMode: false, autoFix: true, deburr: false, fixtureClearance: 3, toolChange: 'pause', probe: { x: 0, y: 0, plate: 15, feed: 100, depth: 30 }, ncsender: { enabled: false, host: 'localhost', port: 8090 } },
   cutLog: {},
+  learn: learn.freshLearn(),
   fixtures: [],
   part: null,
   stock: { mode: 'offset', side: 2, top: 1, bottom: 0, fixed: [100, 100, 25], wcs: 'top-front-left' },
@@ -97,7 +103,9 @@ async function ensureModel(wi) {
   if (!state.part) throw new Error('Import a part first');
   if (pool[wi].version === modelVersion) return;
   const tris = new Float32Array(state.part.geometry.attributes.position.array);
-  await workOn(wi, 'setModel', { tris, bounds: state.part.bounds }, [tris.buffer]);
+  // CAD files say which face each triangle belongs to: exact holes and corners
+  const f = state.part.geometry.attributes.faceId?.array, faceId = f ? Float32Array.from({ length: f.length / 3 }, (_, i) => f[i * 3]) : null;
+  await workOn(wi, 'setModel', { tris, bounds: state.part.bounds, faceId }, [tris.buffer]);
   pool[wi].version = modelVersion;
 }
 const ensureWorkerModel = () => ensureModel(0);
@@ -182,7 +190,7 @@ function travelStatus() {
 // ------------------------------------------------------------------ persistence + projects
 // Global (shared by every project): machine, tools, AI choice, post, view, theme.
 // Per project: part, stock, material, operations, chat. Each project keeps its part file in IndexedDB.
-const GLOBAL_KEYS = ['provider', 'machine', 'tools', 'post', 'view', 'models', 'theme', 'settings', 'cutLog'];
+const GLOBAL_KEYS = ['provider', 'machine', 'tools', 'post', 'view', 'models', 'theme', 'settings', 'cutLog', 'learn'];
 // Job review / Strategy Lab / undo state (see "job tools" near the end of this file).
 const reports = new Map();   // setup id -> result of the last whole-job simulation, trusted only while its stamp matches
 const histories = new Map(); // project id -> { past, future, current } saved edits for undo / redo
@@ -205,7 +213,7 @@ function serializeProject() {
     part: state.part ? { name: state.part.name, units: state.part.units, upAxis: state.part.upAxis, rotation: state.part.rotation } : null,
     // top-level stock/fixtures/placement/ops/part.rotation above always mirror the active setup (older versions read those)
     activeSetup: state.activeSetup,
-    setups: state.setups.map(su => ({ id: su.id, name: su.name, workOffset: su.workOffset, flipped: !!su.flipped, rotation: su.rotation, stock: su.stock, fixtures: su.fixtures, placement: su.placement, selected: su.selected, ops: (su.liveOps || su.ops || []).map(serializeOp) })),
+    setups: state.setups.map(su => ({ id: su.id, name: su.name, workOffset: su.workOffset, flipped: !!su.flipped, rotation: su.rotation, stock: su.stock, fixtures: su.fixtures, placement: su.placement, selected: su.selected, side: su.side || null, ops: (su.liveOps || su.ops || []).map(serializeOp) })),
   };
 }
 function persist() {
@@ -227,6 +235,7 @@ async function restore() {
     const old = JSON.parse(localStorage.getItem('aicam.v1') || 'null');   // single-project format from earlier versions
     const g = JSON.parse(localStorage.getItem('datum.global') || 'null') || old;
     if (g && Array.isArray(g.tools)) { g.tools = cleanTools(g.tools, Object.keys(TOOL_TYPES), () => 'T' + uid()); if (!g.tools.length) delete g.tools; }
+    if (g?.learn) g.learn = learn.cleanLearn(g.learn);
     if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) } }
       : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
     if (state.machine.cad) machineCad = await store.get('machineCad') || null;
@@ -251,6 +260,7 @@ async function restore() {
 
 async function switchProject(id) {
   if (id === projects.active) return;
+  learnFromEdits();
   stopSim(); stopPick(); closeMenus(); if (movePartOn) setMovePart(false);
   if (projects.active && projects.list.some(p => p.id === projects.active)) {
     persist();
@@ -481,7 +491,7 @@ function confirmDialog(title, text, okLabel = 'OK') {
 // Ribbon: workspace button + tabs (SolidCraft/Fusion style). Each tab lists its button groups.
 const RIBBON_TABS = {
   Milling: [
-    { label: 'Setup', items: [{ icon: 'machine', text: 'Machine', act: () => openMachineDialog() }, { icon: 'part', text: 'Part', act: () => importPart() }, { icon: 'setup', text: 'Stock', act: () => select('setup') }, { icon: 'ruler', text: 'Thickness', act: () => openThicknessDialog() }, { icon: 'pick', text: 'Zero', act: () => openZeroWizard() }, { icon: 'clamp', text: 'Clamps', act: () => addFixture() }] },
+    { label: 'Setup', items: [{ icon: 'machine', text: 'Machine', act: () => openMachineDialog() }, { icon: 'part', text: 'Part', act: () => importPart() }, { icon: 'check', text: 'Can I make it?', act: () => openPartCheck() }, { icon: 'setup', text: 'Stock', act: () => select('setup') }, { icon: 'ruler', text: 'Thickness', act: () => openThicknessDialog() }, { icon: 'pick', text: 'Zero', act: () => openZeroWizard() }, { icon: 'clamp', text: 'Clamps', act: () => addFixture() }] },
     { label: '2D', ops: ['face', 'adaptive2d', 'pocket2d', 'contour2d'], more: '2D' },
     { label: 'Drilling', ops: ['drill', 'bore', 'thread', 'tap'], more: 'Drilling' },
     { label: 'Program', ops: ['manual'] },
@@ -491,7 +501,7 @@ const RIBBON_TABS = {
     { label: 'Actions', items: [{ icon: 'generate', text: 'Generate', act: () => generateAll() }, { icon: 'spark', text: 'Smart order', act: () => smartOrderNow() }, { icon: 'check', text: 'Results', act: () => showResult() }, { icon: 'simulate', text: 'Simulate All', act: () => startSim() }, { icon: 'post', text: 'Post', act: () => openPostDialog() }] },
   ],
   Jobs: [
-    { label: 'Setup', items: [{ icon: 'flip', text: 'Flipped setup', act: () => openFlipJob() }, { icon: 'nest', text: 'Nest', act: () => openNesting() }, { icon: 'clamp', text: 'Clamp / keep-out', act: () => addFixture() }] },
+    { label: 'Setup', items: [{ icon: 'flip', text: 'Plan the sides', act: () => openSides() }, { icon: 'flip', text: 'Flipped setup', act: () => openFlipJob() }, { icon: 'nest', text: 'Nest', act: () => openNesting() }, { icon: 'clamp', text: 'Clamp / keep-out', act: () => addFixture() }] },
     { label: 'Drawings', items: [{ icon: 'upload', text: 'Import SVG/DXF', act: () => pickFile('.svg,.dxf', f => openImport2D(f)) }, { icon: 'engrave', text: 'Inlay wizard', act: () => openInlayWizard() }, { icon: 'engrave', text: 'V-Carve', act: () => addOp('vcarve') }] },
   ],
   AI: [
@@ -1213,7 +1223,11 @@ const trimFor = op => state.settings.trimAir !== false && TRIMMABLE.has(op.type)
 // Drills and taps go straight down by design, bores and threads have their own helix, and pointed cutters have a tip that can plunge.
 const NO_RAMP = new Set(['drill', 'tap', 'bore', 'thread', 'chamfer2d', 'engrave', 'vcarve']);
 const rampFor = op => NO_RAMP.has(op.type) || !['flat', 'bull', 'ball', 'face'].includes(toolById(op.toolId)?.type) ? 0 : Math.max(0.5, Number(op.params?.rampAngle) || 3);
-const needsStock = op => trimFor(op) || !!op.params?.restOnly || rampFor(op) > 0;
+// Cutter load along the path, and a lower feed in heavy spots (load.js). Not for tools it says nothing about.
+const NO_LOAD = new Set(['drill', 'tap', 'thread', 'chamfer2d', 'engrave', 'vcarve']);
+const loadFor = op => NO_LOAD.has(op.type) || !['flat', 'bull', 'ball', 'face'].includes(toolById(op.toolId)?.type) ? null
+  : { feeds: op.feeds, material: state.material, spindle: spindleOf(), slow: state.settings.loadGuard !== false };
+const needsStock = op => trimFor(op) || !!op.params?.restOnly || rampFor(op) > 0 || !!loadFor(op);
 
 // Clamps / keep-out zones as boxes in part coordinates (positions are entered from the stock's front-left corner).
 function fixtureBoxes() {
@@ -1239,9 +1253,14 @@ function applyToolless(op) {
   op.status = 'ok';
 }
 function applyResult(op, r, fw) {
-  op.moves = r.moves;
+  op.moves = r.moves; op.caps = r.caps || null;
   op.cycle = r.cycle || null; op.stickoutNeeded = r.stickoutNeeded || 0;
-  // chip thinning: once the real radial engagement is known, refresh automatic feeds for roughing
+  if (!r.load) refreshFeeds(op, r);
+  const current = state.ops.includes(op); // the user may have switched project meanwhile
+  finishResult(op, r, fw, current);
+}
+// chip thinning: once the real radial engagement is known, refresh automatic feeds for roughing
+function refreshFeeds(op, r) {
   const so = Number(r.resolved?.stepover), tl = toolById(op.toolId);
   if (op.feedsAuto && so > 0 && tl && ROUGH_TYPES.has(op.type)) {
     try {
@@ -1250,10 +1269,12 @@ function applyResult(op, r, fw) {
       op.feeds = feeds;
     } catch (e) { console.warn('feed refresh failed', e); }
   }
-  const current = state.ops.includes(op); // the user may have switched project meanwhile
-  const est = estimateTime(r.moves, op.feeds, state.machine.limits.rapid, dynamics());
-  op.stats = { moves: r.moves.length / 4, ...est, resolved: r.resolved, ms: r.ms, bounds: moveBounds(r.moves), trim: r.trim, travelSaved: r.travelSaved };
+}
+function finishResult(op, r, fw, current) {
+  const est = estimateTime(r.moves, op.feeds, state.machine.limits.rapid, { ...dynamics(), caps: op.caps });
+  op.stats = { moves: r.moves.length / 4, ...est, resolved: r.resolved, ms: r.ms, bounds: moveBounds(r.moves), trim: r.trim, travelSaved: r.travelSaved, load: r.load || null };
   op.warnings = [...fw, ...(r.warnings || [])];
+  const heavy = loadNote(r.load, state.settings.loadGuard !== false); if (heavy) op.warnings.push(heavy);
   if (r.trim?.runs) op.warnings.push(`Skipped ${r.trim.runs} air-cut section(s) — saves about ${fmtTime(r.trim.saved / Math.max(1, op.feeds.feed) * 60)}`);
   if (!r.moves.length) op.warnings.push('No toolpath was produced — check heights, tool size and geometry');
   op.status = 'ok';
@@ -1272,8 +1293,9 @@ async function prepareStock(op) {
 async function finishWithStock(op, tool, req, raw) {
   let r = raw;
   if (op.params?.restOnly) r = await workOn(0, 'generate', { ...req, useRemain: true });
-  const t = await workOn(0, 'stockApply', { moves: r.moves, tool, trim: trimFor(op), ramp: rampFor(op) });
-  r = { ...r, moves: t.moves, ...(trimFor(op) ? { trim: { saved: t.saved, runs: t.removedRuns } } : {}) };
+  refreshFeeds(op, r); // before the load is worked out, which depends on them
+  const t = await workOn(0, 'stockApply', { moves: r.moves, tool, trim: trimFor(op), ramp: rampFor(op), load: loadFor(op) });
+  r = { ...r, moves: t.moves, caps: t.caps, load: t.load, ...(trimFor(op) ? { trim: { saved: t.saved, runs: t.removedRuns } } : {}) };
   if (t.skipped) r.warnings = [...(r.warnings || []), `${t.skipped} spot(s) are too narrow to ramp into, so the cutter stays on top of them. Drill them first, or use a smaller cutter.`];
   return r;
 }
@@ -2292,29 +2314,44 @@ function openPlanDialog(compare = false) {
     title: 'AI toolpaths', iconName: 'ai', narrow: true,
     body: `<div class="fields">
         <label>Material</label><select id="aMat">${Object.keys(MATERIALS).map(m => `<option ${m === state.material ? 'selected' : ''}>${m}</option>`).join('')}</select>
-        <label>Plans</label><select id="aVariants"><option value="1">One plan</option><option value="3" ${compare ? 'selected' : ''}>Compare three (one AI request)</option></select>
+        <label>Planner</label><select id="aVariants"><option value="1">AI, one plan</option><option value="3" ${compare ? 'selected' : ''}>AI, compare three (one AI request)</option><option value="0">Instant, without AI</option></select>
+        <label class="${sideSetups().length > 1 ? '' : 'hidden'}">Sides</label><select id="aSides" class="${sideSetups().length > 1 ? '' : 'hidden'}"><option value="one">This setup only (${esc(activeSetup()?.name || '')})</option><option value="all" ${compare ? '' : 'selected'}>Every side, one after the other</option></select>
         <label>Goal</label><select id="aQ"><option>Standard (rough + finish)</option><option>Fine finish (extra finishing passes)</option><option>Fast / roughing only</option><option>Production (cycle time first)</option></select>
         <label>Existing operations</label><select id="aRep"><option value="replace">Replace them</option><option value="append">Keep and append</option></select>
-        <label>Deburr / chamfer edges</label><label class="chk"><input type="checkbox" id="aDeburr" ${state.settings.deburr ? 'checked' : ''} /> Add chamfer passes on edges</label>
-        <label>New cutters</label><label class="chk"><input type="checkbox" id="aNewTools" /> The AI may add cutters I don’t have</label>
+        <label>Deburr / chamfer edges<small>Add chamfer passes along the edges</small></label><input type="checkbox" id="aDeburr" ${state.settings.deburr ? 'checked' : ''} />
+        <label>New cutters<small>The AI may add cutters I don’t have</small></label><input type="checkbox" id="aNewTools" />
         <label class="wide">Anything the AI should know</label><textarea id="aNotes" class="wide" rows="3" placeholder="e.g. held in a vise, no tabs needed, cosmetic top surface"></textarea>
       </div>
-      <div class="ai-card"><p>${icon('ai', 15)} ${aiName()} looks at your part, its holes/pockets/flat areas, your tools and your machine's limits, then picks the operations. Datum CAM computes the exact toolpaths, keeps every cut inside your machine's limits, and lets the AI fix anything that fails.${state.settings.autoCheck === false ? '' : ' It then simulates the plan and sends any problems back to the AI, with up to two extra AI requests.'}</p></div>`,
+      <div id="aCheck" class="box"><span class="muted-p">Checking what your cutters can reach…</span></div>
+      ${state.settings.learnOn !== false && learnCount() ? `<p class="muted-p">Uses ${learnCount()} thing${learnCount() === 1 ? '' : 's'} learned from your earlier jobs. <a href="#" id="aLearned">See them</a></p>` : ''}
+      <div class="ai-card"><p id="aAbout">${icon('ai', 15)} ${aiName()} looks at your part, its holes/pockets/flat areas, your tools and your machine's limits, then picks the operations. Datum CAM computes the exact toolpaths, keeps every cut inside your machine's limits, and lets the AI fix anything that fails.${state.settings.autoCheck === false ? '' : ' It then simulates the plan and sends any problems back to the AI, with up to two extra AI requests.'}</p></div>`,
     foot: `<button id="aCancel">Cancel</button><button class="primary" id="aRun">${icon('spark', 15)}Generate AI toolpaths</button>`,
   });
   dlg.querySelector('#aCancel').onclick = closeModal;
+  if (dlg.querySelector('#aLearned')) dlg.querySelector('#aLearned').onclick = e => { e.preventDefault(); openSettings('Learned'); };
+  const about = dlg.querySelector('#aAbout').innerHTML, kind = () => {
+    const v = dlg.querySelector('#aVariants').value;
+    dlg.querySelector('#aRun').innerHTML = `${icon('spark', 15)}${v === '0' ? 'Make the instant plan' : 'Generate AI toolpaths'}`;
+    dlg.querySelector('#aAbout').innerHTML = v === '0' ? 'Made on this computer from fixed rules in a few seconds, with your own cutters. It uses no AI and works offline. The notes box is only read by the AI.' : about;
+    if (v === '3') dlg.querySelector('#aSides').value = 'one'; // comparing is per side
+  };
+  dlg.querySelector('#aVariants').onchange = kind; kind();
+  partCheck().then(c => { const el = dlg.querySelector('#aCheck'); if (!el || !c) return; el.innerHTML = checkSummaryHtml(c); el.querySelector('button')?.addEventListener('click', () => openPartCheck()); }).catch(() => { const el = dlg.querySelector('#aCheck'); if (el) el.remove(); });
   dlg.querySelector('#aRun').onclick = () => {
     state.material = dlg.querySelector('#aMat').value;
-    const opts = { compare: dlg.querySelector('#aVariants').value === '3', quality: dlg.querySelector('#aQ').value, notes: dlg.querySelector('#aNotes').value, mode: dlg.querySelector('#aRep').value, deburr: dlg.querySelector('#aDeburr').checked, newTools: dlg.querySelector('#aNewTools').checked };
+    const opts = { compare: dlg.querySelector('#aVariants').value === '3', instant: dlg.querySelector('#aVariants').value === '0', all: sideSetups().length > 1 && dlg.querySelector('#aSides').value === 'all', quality: dlg.querySelector('#aQ').value, notes: dlg.querySelector('#aNotes').value, mode: dlg.querySelector('#aRep').value, deburr: dlg.querySelector('#aDeburr').checked, newTools: dlg.querySelector('#aNewTools').checked };
     state.settings.deburr = opts.deburr; persistSoon();
     closeModal();
-    runPlan(opts);
+    if (opts.all && !opts.compare) runAllSides(opts); else runPlan(opts);
   };
 }
 
-async function runPlan({ quality, notes, mode, compare = false, deburr = !!state.settings.deburr, newTools = false }) {
+async function runPlan({ quality, notes, mode, compare = false, deburr = !!state.settings.deburr, newTools = false, instant = false, quiet = false, title = '' }) {
   newTools = !compare && (newTools || wantsNewTool(notes)); // otherwise only the user's own cutters
-  const panel = new TaskPanel('Datum CAM is generating your toolpaths');
+  learnFromEdits(); // what was changed in the last plan, before it is replaced
+  if (state.settings.learnOn !== false && !quiet) learn.learnNote(state.learn, notes);
+  const panel = new TaskPanel(title || 'Datum CAM is generating your toolpaths');
+  if (instant) panel.el.querySelector('small').textContent = 'Runs on this computer · no AI request';
   // The plan is applied to copies, so a stopped or failed plan puts the previous operations back untouched.
   let before = null;
   const restore = () => {
@@ -2328,15 +2365,25 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     panel.phase('Analysing the part', { from: 0, to: 0.04, expectedMs: 2500 });
     const summary = state.summary || await analyzePart();
     panel.status(`Part analysed: ${summary?.holes?.length || 0} holes, ${summary?.enclosedPockets?.length || 0} pockets, ${summary?.flatLevels?.length || 0} flat levels`);
+    panel.phase('Checking what your cutters can reach', { from: panel.pos, to: 0.05, expectedMs: 6000 });
+    const found = await partCheck(), draft = draftPlan(found, { quality, deburr }), side = activeSetup()?.side || null;
+    if (found) panel.status(`${VERDICTS[found.verdict]}${found.items.length ? `: ${found.items.filter(i => i.level !== 'info').length} thing(s) to know` : ''}`, found.verdict === 'no' ? 'bad' : 'ok');
+    if (panel.cancelled) return;
+    let r, plan;
+    if (instant) {
+      if (!draft?.operations.length) throw new Error(draft?.warnings[0] || 'There is nothing to plan for this part.');
+      plan = draft; r = { provider: 'instant' };
+    } else {
     panel.phase('Rendering views for the AI', { from: panel.pos, to: 0.06, expectedMs: 800 });
     const prev = { ...state.view };
     state.view = { machine: false, part: true, stock: true, paths: false }; refreshScene();
     const shots = viewer.screenshots(['iso', 'top', 'front', 'right'], viewer.partMesh);
     state.view = prev; refreshScene();
     panel.status('Sent 4 views + feature analysis + your tools and machine limits');
-    const r = await runAI(panel, {
+    r = await runAI(panel, {
       kind: 'plan', images: shots, label: `${aiName()} is planning the toolpaths`,
-      prompt: planPrompt({ summary, material: state.material, setup: state.setups.length > 1 ? { name: activeSetup()?.name, workOffset: activeSetup()?.workOffset, flipped: !!activeSetup()?.flipped } : null, machine: { ...state.machine.limits, roomAboveStockTop: +(travelTop() - stockBox().zmax).toFixed(1), stiffness: RIGIDITY[state.machine.rigidity]?.name, safeFirstCut: !!state.settings.safeMode }, tools: state.tools, newTools, quality, deburr, stock: stockBox(),
+      prompt: planPrompt({ summary, material: state.material, setup: state.setups.length > 1 ? { name: activeSetup()?.name, workOffset: activeSetup()?.workOffset, flipped: !!activeSetup()?.flipped } : null, machine: { ...state.machine.limits, roomAboveStockTop: +(travelTop() - stockBox().zmax).toFixed(1), stiffness: RIGIDITY[state.machine.rigidity]?.name, safeFirstCut: !!state.settings.safeMode }, tools: state.tools, newTools, quality, deburr, stock: stockBox(), draft, side: side?.note || '', learned: state.settings.learnOn === false ? '' : learn.forPrompt(state.learn, state.material, opNames()),
+        findings: (found?.items || []).filter(i => !side || !/^Needs \d+ sides|^Better the other way/.test(i.title)).map(i => `${i.title}. ${i.text}`),
         notes: [notes, fixtureBoxes().length ? `Clamps / keep-out zones (part coordinates, toolpaths must stay clear): ${JSON.stringify(fixtureBoxes().map(f => ({ kind: f.kind, x: [+f.xmin.toFixed(1), +f.xmax.toFixed(1)], y: [+f.ymin.toFixed(1), +f.ymax.toFixed(1)], top: +f.ztop.toFixed(1) })))}` : ''].filter(Boolean).join(String.fromCharCode(10)) }) + (compare ? compareInstruction : ''),
     });
     if (compare) {
@@ -2345,8 +2392,10 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
       await compareStrategies(plans.map((plan, i) => ({ plan, name: PLAN_NAMES[i] })), panel, { mode, deburr });
       return;
     }
-    const plan = r.json;
+    plan = r.json;
     console.log('AI plan', r);
+    if (state.settings.learnOn !== false && notes) learn.learnRules(state.learn, plan?.remember);
+    }
     if (!plan?.operations) throw new Error('The AI did not return a usable plan. Try again or switch AI.');
     panel.status(`Plan received: ${plan.operations.length} operations`, 'ok');
     if (panel.cancelled) return;
@@ -2358,24 +2407,179 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     await generateAll(panel, { cache });
     if (panel.cancelled) { restore(); toast('Stopped — your previous operations were put back', 'warn'); return; }
     before = null; // keep the new plan
-    const check = state.settings.autoCheck === false ? null : await checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cache });
+    const check = state.settings.autoCheck === false ? null : await checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cache, noAI: instant });
     panel.close();
     if (check?.gone) return; // another project was opened meanwhile
+    markPlanned(mine);
+    if (quiet) return { plan, total: totalTime(), check };
     showPlanResult(plan, totalTime(), r, check);
     autoResult();
   } catch (e) {
     const restored = !!before;
     restore();
+    if (quiet) { panel.close(); throw e; }
     if (e.cancelled || panel.cancelled) { toast(restored ? 'Stopped — your previous operations were put back' : 'Stopped', 'warn'); return; }
     panel.close();
-    modal({ title: 'AI toolpaths failed', iconName: 'warn', narrow: true, body: `<div class="err-line">${esc(e.message)}</div>`, foot: '<button id="mOk">Close</button>' }).querySelector('#mOk').onclick = closeModal;
+    const dlg = modal({ title: instant ? 'No plan' : 'AI toolpaths failed', iconName: 'warn', narrow: true, body: `<div class="err-line">${esc(e.message)}</div>${instant ? '' : '<p class="muted-p">You can still have a plan: the instant one is made on this computer, without AI.</p>'}`, foot: `<button id="mOk">Close</button>${instant ? '' : '<button class="primary" id="mInstant">Use the instant plan</button>'}` });
+    dlg.querySelector('#mOk').onclick = closeModal;
+    if (!instant) dlg.querySelector('#mInstant').onclick = () => { closeModal(); runPlan({ quality, notes: '', mode, deburr, instant: true }); };
   }
+}
+
+// ---- "Can I make this?" (partcheck.js): what the user's cutters can reach, and from which sides
+let checkCache = { key: null, run: null };
+function partCheck() {
+  if (!state.part) return Promise.resolve(null);
+  const sb = stockBox(), key = JSON.stringify([modelVersion, sb, state.tools, state.machine.limits, state.machine.envelope]);
+  if (checkCache.key !== key) {
+    const run = (async () => {
+      const wi = pickWorker(); await ensureModel(wi);
+      const c = await workOn(wi, 'check', { stock: sb, tools: state.tools, limits: state.machine.limits, spindle: spindleOf() });
+      const pb = state.part.bounds, env = state.machine.envelope, len = (a, b) => +(b - a).toFixed(3);
+      const list = checkPart({ holes: c.holes, corners: c.corners, reach: c.reach, floors: c.floors, sides: c.sides, thinWalls: detectThinWalls(), tools: state.tools, limits: state.machine.limits,
+        size: { x: len(pb.xmin, pb.xmax), y: len(pb.ymin, pb.ymax), z: len(pb.zmin, pb.zmax) }, stock: { x: len(sb.xmin, sb.xmax), y: len(sb.ymin, sb.ymax), z: len(sb.zmin, sb.zmax) },
+        room: { x: env.max[0] - env.min[0], y: env.max[1] - env.min[1], z: env.max[2] - env.min[2] } });
+      return { ...c, ...list };
+    })();
+    run.catch(() => { if (checkCache.run === run) checkCache = { key: null, run: null }; });
+    checkCache = { key, run };
+  }
+  return checkCache.run;
+}
+const checkSummaryHtml = c => { const n = c.items.filter(i => i.level !== 'info').length, bad = c.verdict === 'no'; return `<div class="warn-line ${c.verdict === 'yes' ? 'ok-txt' : bad ? 'bad-txt' : ''}">${icon(c.verdict === 'yes' ? 'check' : 'warn', 14)}<span><b>${esc(VERDICTS[c.verdict])}.</b> ${n ? esc(c.items[0].title) + (n > 1 ? `, and ${n - 1} more` : '') : 'Your cutters reach everything.'}</span></div>${n ? '<button style="margin-top:6px">See the details</button>' : ''}`; };
+async function openPartCheck() {
+  if (!state.part) { toast('Import a part first', 'warn'); return importPart(); }
+  let c; busy('Checking your part…');
+  try { c = await partCheck(); } catch (e) { return toast(`The check failed: ${e.message}`, 'err'); } finally { busy(null); }
+  const shop = shopping(c), many = c.sides.sides.length > 1 || c.sides.reorient;
+  const dlg = modal({
+    title: 'Can I make this?', iconName: c.verdict === 'yes' ? 'check' : 'warn', narrow: true,
+    body: `<h4 class="verdict ${c.verdict === 'yes' ? 'ok-txt' : c.verdict === 'no' ? 'bad-txt' : 'warn-txt'}">${esc(VERDICTS[c.verdict])}</h4>
+      ${c.items.length ? '' : '<p class="muted-p">Your cutters reach every corner of it from the top, it fits your machine, and nothing about it is delicate.</p>'}
+      ${c.items.map(i => `<div class="plan-op"><div style="flex:1"><b class="${i.level === 'no' ? 'bad-txt' : i.level === 'care' ? 'warn-txt' : ''}">${esc(i.title)}</b><small>${esc(i.text)}</small></div></div>`).join('')}
+      ${shop.length ? `<h5>THIS WOULD HELP</h5><ul class="muted-p" style="padding-left:18px;margin:6px 0">${shop.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      <p class="muted-p">${c.exact ? 'Hole and corner sizes are exact, from your CAD file. ' : ''}This looks at shape and reach, not at how strongly you can hold the part.</p>`,
+    foot: `<button id="pcClose">Close</button><button id="pcTools">${icon('tools', 15)}Tool library</button>${many ? `<button id="pcSides">${icon('flip', 15)}Plan the sides</button>` : ''}<button class="primary" id="pcPlan">${icon('ai', 15)}Make toolpaths</button>`,
+  });
+  dlg.querySelector('#pcClose').onclick = closeModal; dlg.querySelector('#pcTools').onclick = openToolDialog; dlg.querySelector('#pcPlan').onclick = () => openPlanDialog();
+  if (many) dlg.querySelector('#pcSides').onclick = openSides;
+}
+
+// ---- several sides: which ones, and a setup for each
+const sideSetups = () => (state.setups || []).filter(s => s.side);
+// The part turned so that a side points up, as the X / Y / Z turns the app stores (applied in that order to the imported part)
+function turnedUp(rotation, side) {
+  const rad = v => v * Math.PI / 180, now = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...rotation.map(rad), 'ZYX'));
+  const cols = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(v => side.to(...v)), turn = new THREE.Matrix4().set(cols[0][0], cols[1][0], cols[2][0], 0, cols[0][1], cols[1][1], cols[2][1], 0, cols[0][2], cols[1][2], cols[2][2], 0, 0, 0, 0, 1);
+  const e = new THREE.Euler().setFromRotationMatrix(turn.multiply(now), 'ZYX');
+  return [e.x, e.y, e.z].map(v => { const d = Math.round(v * 180 / Math.PI * 1000) / 1000; return Math.abs(d) < 1e-3 ? 0 : ((d % 360) + 360) % 360; });
+}
+function stockFor(side) { // the same block of material, seen from that side
+  const s = structuredClone(state.stock), flat = side.id === 'top' || side.id === 'bottom';
+  if (side.id === 'bottom') [s.top, s.bottom] = [s.bottom, s.top];
+  if (!flat) { s.top = s.bottom = Number(s.side) || 0; const [x, y, z] = s.fixed; s.fixed = side.id === 'front' || side.id === 'back' ? [x, z, y] : [z, y, x]; }
+  return s;
+}
+async function openSides() {
+  if (!state.part) { toast('Import a part first', 'warn'); return importPart(); }
+  let c; busy('Finding the sides to cut from…');
+  try { c = await partCheck(); } catch (e) { return toast(`That failed: ${e.message}`, 'err'); } finally { busy(null); }
+  const { sides, reorient, missed } = c.sides, used = state.setups.some(su => (su.liveOps || su.ops || []).length || (su.id === state.activeSetup && state.ops.length));
+  const share = v => `${Math.max(1, Math.round(v * 100))}%`;
+  const dlg = modal({
+    title: 'Plan the sides', iconName: 'flip', narrow: true,
+    body: sides.length === 1 && !reorient ? `<p class="muted-p" style="font-size:13.5px">One side is enough: everything can be cut from the top, the way the part lies now.</p>`
+      : `<p class="muted-p">${reorient ? 'It takes the fewest turns if you start with another side up.' : 'These sides, in this order, reach everything.'}</p>
+      ${sides.map((s, i) => `<div class="plan-op">${icon('setup', 18)}<div style="flex:1"><b>${i + 1}. ${esc(s.name)} facing up</b><small>${i ? `Cuts what the other sides can’t: ${share(s.only)} of the surface${s.levels.length ? `, down to ${Math.max(...s.levels.map(l => l.deep))} mm deep` : ''}.` : `Reaches ${share(s.reach)} of the surface.`}</small></div></div>`).join('')}
+      <p class="muted-p">Each side gets its own setup and work offset. ${sides.length > 1 ? 'Check the stock size and the zero of each one: they decide how well the sides line up. For a plain turn-over with alignment pins, use Jobs → Flipped setup.' : ''}</p>
+      ${used ? '<div class="warn-line">This replaces the setups and operations you have now. You can undo it.</div>' : ''}`
+      + (missed ? `<div class="err-line">About ${missed.percent}% of the surface can’t be reached from any straight side.</div>` : ''),
+    foot: `<button id="sdNo">Close</button>${sides.length === 1 && !reorient ? '' : `<button class="primary" id="sdOk">Set up ${sides.length > 1 ? `these ${sides.length} sides` : 'this side'}</button>`}`,
+  });
+  dlg.querySelector('#sdNo').onclick = closeModal;
+  if (dlg.querySelector('#sdOk')) dlg.querySelector('#sdOk').onclick = async () => { closeModal(); await setUpSides(c.sides.sides); toast(`${sides.length} setup${sides.length > 1 ? 's' : ''} ready. Now make the toolpaths.`, 'ok'); openPlanDialog(); };
+}
+async function setUpSides(sides) {
+  stopSim(); snapshotActive();
+  const base = [...state.part.rotation], first = activeSetup();
+  for (const op of state.ops) viewer.removeToolpath(op.id);
+  const names = sides.map(s => s.name.toLowerCase()), made = sides.map((s, i) => {
+    const S = SIDES[s.side], fromBelow = i > 0 && s.side === (sides[0].side ^ 1), floor = i && s.levels.length ? Math.min(...s.levels.map(l => l.z)) : null;
+    return { S, i, side: { id: s.id, order: i, of: sides.length, opposite: fromBelow, z0: floor }, name: `${i + 1} ${s.name}` };
+  });
+  const setups = made.map(m => ({ id: m.i ? uid() : first.id, name: m.name, workOffset: WORK_OFFSETS[Math.min(m.i, WORK_OFFSETS.length - 1)], flipped: m.i > 0, rotation: turnedUp(base, m.S), stock: stockFor(m.S), fixtures: [], placement: null, selected: 'setup', ops: [], liveOps: [], side: m.side }));
+  // heights are measured from the lowest point of the part in each view
+  const b = state.part.bounds, low = S => Math.min(...[b.xmin, b.xmax].flatMap(x => [b.ymin, b.ymax].flatMap(y => [b.zmin, b.zmax].map(z => S.to(x, y, z)[2]))));
+  setups.forEach((su, i) => {
+    const { S, side } = made[i]; side.floor = side.z0 === null ? null : Math.round((side.z0 - low(S)) * 1000) / 1000; delete side.z0;
+    side.note = i === 0 ? `Side 1 of ${sides.length} (${names[0]} of the part facing up). Machine everything that can be reached from here, the outside walls included. The other sides follow later: ${names.slice(1).join(', ')}. Leave what can only be reached from them.`
+      : `Side ${i + 1} of ${sides.length} (${names[i]} of the part facing up). Side${i > 1 ? 's' : ''} ${names.slice(0, i).join(', ')} ${i > 1 ? 'are' : 'is'} already cut, with the outside walls${side.opposite ? ' and the through holes' : ''}. Only machine what could not be reached before${side.floor !== null ? `: floors down to Z${side.floor}, so nothing here needs to go below Z${side.floor}` : ''}. Do not cut the outside walls${side.opposite ? ' or the through holes' : ''} again.`;
+  });
+  state.setups = setups; state.activeSetup = null;
+  state.ops = []; await switchSetup(setups[0].id);
+  renderTree(); renderProps(); persist();
+}
+// Plans one side after the other, then shows them together
+async function runAllSides(opts) {
+  const done = [], origin = sideSetups()[0].id;
+  try {
+    for (const su of sideSetups()) {
+      await switchSetup(su.id, { regen: false }); await analyzePart();
+      const r = await runPlan({ ...opts, quiet: true, title: `${su.name}: side ${su.side.order + 1} of ${su.side.of}` });
+      if (!r) throw Object.assign(new Error('Stopped'), { cancelled: true });
+      done.push({ su, ...r });
+    }
+  } catch (e) { if (!e.cancelled) toast(`${sideSetups()[done.length]?.name || 'A side'} could not be planned: ${e.message}`, 'err'); else toast('Stopped. The sides that were finished are kept.', 'warn'); }
+  await switchSetup(origin, { regen: false });
+  if (!done.length) return;
+  const dlg = modal({
+    title: `${done.length} side${done.length > 1 ? 's' : ''} planned`, iconName: 'check', narrow: true,
+    body: `<div class="kpis"><div><span>Total cycle time</span><b>${fmtTime(done.reduce((a, d) => a + d.total.seconds, 0))}</b></div></div>
+      ${done.map(d => `<h5>${esc(d.su.name.toUpperCase())}</h5><p class="muted-p">${d.total.ops} operations, ${fmtTime(d.total.seconds)}. ${esc(d.plan.summary || '')}</p>${planCheckHtml(d.check)}${[...(d.plan.skipped || []), ...(d.plan.warnings || [])].slice(0, 5).map(w => `<div class="warn-line">${icon('warn', 14)}${esc(w)}</div>`).join('')}`).join('')}
+      <p class="muted-p">Each later side is simulated from a full block, so its time and picture include material the earlier sides have already removed.</p>`,
+    foot: '<button class="primary" id="saOk">OK</button>',
+  });
+  dlg.querySelector('#saOk').onclick = () => { closeModal(); autoResult(); };
+}
+
+// ---- the plan without AI (autoplan.js), also the AI's starting point
+function draftPlan(found, { quality, deburr }) {
+  if (!found || !state.summary) return null;
+  const side = activeSetup()?.side, later = side?.order > 0;
+  const summary = { ...state.summary, holes: found.holes.filter(h => !(later && side.opposite && h.through)) };
+  const plan = autoPlan({ summary, chain: found.chain, tools: state.tools, limits: state.machine.limits, quality, deburr, habits: (type, tool) => state.settings.learnOn === false ? {} : cleanParams(type, learn.habitsFor(state.learn, type, tool, state.material)) });
+  if (later) { // the outside is done: stop at the lowest floor only this side reaches
+    if (side.floor === null) plan.operations = plan.operations.filter(o => ['drill', 'bore', 'circular', 'thread', 'chamfer2d'].includes(o.type));
+    else for (const o of plan.operations) if (['adaptive', 'contour', 'scallop', 'flat'].includes(o.type)) o.params.bottom = Math.max(side.floor, Number(o.params.bottom ?? -Infinity));
+  }
+  return plan;
+}
+function runInstant() { if (!state.part) return importPart(); runPlan({ quality: 'Standard (rough + finish)', notes: '', mode: 'replace', instant: true }); }
+
+// ---- learning (learn.js): a planned operation remembers how it was planned, and what the user made of it is read when it counts
+const opNames = () => Object.fromEntries(Object.entries(OPS).map(([k, o]) => [k, o.name]));
+const learnCount = () => learn.learned(state.learn, {}).length;
+let plannedOps = null; // { project, setup, ops: Map id -> { type, params } } of the last plan
+function markPlanned(mine = new Set()) {
+  plannedOps = { project: projects.active, setup: state.activeSetup, ops: new Map(state.ops.filter(o => !mine.has(o.id) && !toolless(o)).map(o => [o.id, { type: o.type, params: structuredClone(o.params) }])) };
+}
+function learnFromEdits() {
+  if (state.settings.learnOn === false || !plannedOps || plannedOps.project !== projects.active || plannedOps.setup !== state.activeSetup || planInProgress) return;
+  for (const [id, was] of plannedOps.ops) {
+    const op = opById(id);
+    if (!op) { learn.learnRemoved(state.learn, was.type); plannedOps.ops.delete(id); continue; }
+    const edits = learn.editsOf(was, op);
+    if (edits.length) { learn.learnEdits(state.learn, op, edits, { material: state.material, tool: toolById(op.toolId) }); was.params = structuredClone(op.params); } // each change counts once
+  }
+  persistSoon();
 }
 
 // Simulates a new AI plan and lets the AI fix what the simulation finds (the loop is in planfix.js). Fixes are tried on
 // copies, and the best version ends up in the app. Stopping keeps the best version so far.
-async function checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cache }) {
-  const pid = projects.active, rough = /roughing only/i.test(quality), canFix = state.autoFix !== false && state.settings.autoFix !== false;
+async function checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cache, noAI = false }) {
+  // on a later side, what the earlier ones cut is not missing
+  const side = activeSetup()?.side, floor = side?.order > 0 ? side.floor ?? null : null;
+  const pid = projects.active, rough = /roughing only/i.test(quality), canFix = !noAI && state.autoFix !== false && state.settings.autoFix !== false;
   const stopped = () => panel.cancelled || projects.active !== pid;
   if (!state.ops.some(simUsable)) return null;
   const stopBtn = panel.el.querySelector('.tk-cancel');
@@ -2402,6 +2606,7 @@ async function checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cac
     const issues = simProblems(report).filter(i => i.op).map(i => ({ kind: 'conflict', opId: i.op.id, name: i.op.name, text: i.fix, show: i.text }));
     // too low is a height the AI can change; X, Y and Z+ depend on where the part sits, which only the user can change
     for (const t of travel.filter(t => t.startsWith('Z-'))) issues.push({ kind: 'conflict', text: `The toolpaths go below the machine's Z travel: ${t} mm (${travelStatus().ops.join(', ')}).` });
+    if (floor !== null && report.spots) { report.spots.list = report.spots.list.filter(s => s.z[1] >= floor - 0.05); report.spots.volume = report.spots.list.reduce((v, s) => v + s.volume, 0); }
     if (!rough) issues.push(...leftoverIssues(report.spots));
     panel.status(describe(issues, what), issues.length ? 'bad' : 'ok');
     console.info(`[Plan check] ${describe(issues, what)}${issues.length ? '\n  ' + issues.map(i => i.text).join('\n  ') : ''}`);
@@ -2580,7 +2785,7 @@ function showPlanResult(plan, total, r, check = null) {
         <div><span>Operations</span><b>${ok.length}${bad.length ? ` <small class="bad-txt">(${bad.length} failed)</small>` : ''}</b></div>
         <div><span>Tool changes</span><b>${total.toolChanges}</b></div>
       </div>
-      <div class="ai-card"><p><b>Plan (${AI_NAMES[r.provider] || 'Claude'}):</b> ${esc(plan.summary || '')}</p>${plan.setupNotes ? `<p><b>Setup:</b> ${esc(plan.setupNotes)}</p>` : ''}</div>
+      <div class="ai-card"><p><b>Plan (${r.provider === 'instant' ? 'instant, without AI' : AI_NAMES[r.provider] || 'Claude'}):</b> ${esc(plan.summary || '')}</p>${plan.setupNotes ? `<p><b>Setup:</b> ${esc(plan.setupNotes)}</p>` : ''}</div>
       ${planCheckHtml(check)}
       ${state.orderReasons?.length ? `<h5>ORDER</h5>${reasonsHtml(state.orderReasons)}` : ''}
       <h5>OPERATIONS</h5>${state.ops.map((o, i) => `<div class="plan-op">${icon(OPS[o.type]?.icon || 'cube', 18)}<div style="flex:1"><b>${i + 1}. ${esc(o.name)}</b><small>${esc(toolLabel(toolById(o.toolId)))}</small></div><span class="${failed(o) ? 'bad-txt' : ''}">${o.stats && !failed(o) ? fmtTime(o.stats.seconds) : 'failed'}</span></div>`).join('')}
@@ -2835,6 +3040,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
 
 // ------------------------------------------------------------------ post processor
 function openPostDialog() {
+  learnFromEdits(); // these are the settings you are going to cut with
   const ready = state.ops.filter(o => o.visible !== false);
   if (!ready.length && !(state.setups.length > 1 && state.setups.some(x => x.id !== state.activeSetup && (x.liveOps || x.ops || []).length))) return toast('No operations to post', 'warn');
   const p = state.post, st = state.settings;
@@ -3383,13 +3589,14 @@ function openSettings(section) {
   const dlg = modal({
     title: 'Settings', iconName: 'gear',
     body: `<div class="settings">
-      <nav class="set-nav">${['General', 'Machine & run time', 'ncSender', 'Feeds & speeds', 'G-code & tool changes', 'Tools & data', 'Keyboard'].map(x => `<a data-sec="${x}">${x}</a>`).join('')}</nav>
+      <nav class="set-nav">${['General', 'Machine & run time', 'ncSender', 'Feeds & speeds', 'G-code & tool changes', 'Tools & data', 'Learned', 'Keyboard'].map(x => `<a data-sec="${x}">${x}</a>`).join('')}</nav>
       <div class="set-body">
       <section id="sec-General"><h5>GENERAL</h5><div class="fields">
         <label>Appearance</label><select data-s="theme">${opt('auto', state.theme, 'Follow Windows')}${opt('light', state.theme, 'Light')}${opt('dark', state.theme, 'Dark')}</select>
         <label>AI provider</label><select data-s="provider">${opt('claude', state.provider, 'Claude')}${opt('codex', state.provider, 'ChatGPT')}${opt('gemini', state.provider, 'Gemini')}</select>
         <label>AI fixes failed operations automatically</label><input type="checkbox" data-s="autoFix" ${s.autoFix !== false ? 'checked' : ''} />
         <label>Check every AI plan<small>Simulates it and lets the AI fix problems, with up to two extra AI requests. A fix is only kept if it is better</small></label><input type="checkbox" data-s="autoCheck" ${s.autoCheck !== false ? 'checked' : ''} />
+        <label>Slow down in heavy cuts<small>Estimates how far the cutter bends, and lowers the feed only where it is too much</small></label><input type="checkbox" data-s="loadGuard" ${s.loadGuard !== false ? 'checked' : ''} />
         <label>Show the result after generating<small>The finished stock and any problems, as soon as the toolpaths are ready</small></label><input type="checkbox" data-s="autoResult" ${s.autoResult !== false ? 'checked' : ''} />
         <label>Deburr / chamfer edges<small>Let the AI add chamfer passes (off: only when you ask)</small></label><input type="checkbox" data-s="deburr" ${s.deburr ? 'checked' : ''} />
         <label>Skip cuts in the air<small>Removes passes that never touch material (uses the stock left by earlier operations)</small></label><input type="checkbox" data-s="trimAir" ${s.trimAir !== false ? 'checked' : ''} />
@@ -3445,6 +3652,9 @@ function openSettings(section) {
         <div class="btn-row"><button id="allExport">${icon('download', 14)}Export all projects</button><button id="allImport">${icon('upload', 14)}Import projects</button></div>
         <p class="muted-p" style="margin-top:8px">One file with every project and part — use it as a backup or to move to another PC.</p></section>
 
+      <section id="sec-Learned"><h5>LEARNED FROM YOU</h5><div class="fields"><label>Learn how I like things<small>From what you change in plans, what you write in the notes box, and which plan you pick</small></label><input type="checkbox" data-s="learnOn" ${s.learnOn !== false ? 'checked' : ''} /></div>
+        <div id="learnList"></div><p class="muted-p">Kept on this computer. When the AI makes a plan, it gets this list along with your part. What you ask for in a job always comes first, and your machine’s limits always hold.</p></section>
+
       <section id="sec-Keyboard"><h5>KEYBOARD SHORTCUTS</h5>${SHORTCUTS.map(([k, d]) => `<div class="stat"><span>${esc(d)}</span><kbd>${esc(k)}</kbd></div>`).join('')}</section>
       <p class="set-version" id="setVersion">Datum CAM</p>
       </div></div>`,
@@ -3452,6 +3662,13 @@ function openSettings(section) {
   });
   fetch('/api/version').then(r => r.json()).then(v => { const el = dlg.querySelector('#setVersion'); if (el && v.version) el.textContent = 'Datum CAM ' + v.version; }).catch(() => {});
   const save = () => { persistSoon(); updateTotals(); renderTree(); };
+  const drawLearned = () => {
+    const list = learn.learned(state.learn, opNames()), box = dlg.querySelector('#learnList');
+    box.innerHTML = list.length ? `<table class="grid learned"><tr><th>Where from</th><th>What</th><th>Times</th><th></th></tr>${list.map(x => `<tr><td>${esc(x.kind)}</td><td>${esc(x.text)}</td><td>${x.n}</td><td><button class="ghost" data-forget="${esc(x.id)}" title="Forget this">${icon('trash', 15)}</button></td></tr>`).join('')}</table><button id="learnClear">Forget everything</button>` : '<p class="muted-p">Nothing yet.</p>';
+    box.querySelectorAll('[data-forget]').forEach(b => b.onclick = () => { learn.forget(state.learn, b.dataset.forget); persist(); drawLearned(); });
+    if (box.querySelector('#learnClear')) box.querySelector('#learnClear').onclick = () => { state.learn = learn.freshLearn(); persist(); drawLearned(); };
+  };
+  drawLearned();
   dlg.querySelectorAll('[data-sec]').forEach(a => a.onclick = () => dlg.querySelector(`[id="sec-${a.dataset.sec}"]`).scrollIntoView({ behavior: 'smooth' }));
   dlg.querySelectorAll('[data-s]').forEach(el => el.onchange = () => {
     const k = el.dataset.s, v = el.type === 'checkbox' ? el.checked : el.value;
@@ -3523,7 +3740,7 @@ function openSettings(section) {
   if (section) setTimeout(() => dlg.querySelector(`[id="sec-${section}"]`)?.scrollIntoView(), 30);
 }
 function regenStats() {
-  for (const op of state.ops) if (op.status === 'ok' && op.moves) op.stats = { ...op.stats, ...estimateTime(op.moves, op.feeds, state.machine.limits.rapid, dynamics()) };
+  for (const op of state.ops) if (op.status === 'ok' && op.moves) op.stats = { ...op.stats, ...estimateTime(op.moves, op.feeds, state.machine.limits.rapid, { ...dynamics(), caps: op.caps }) };
   updateTotals(); renderTree(); renderProps();
 }
 function pickFile(accept, fn) {
@@ -4134,7 +4351,9 @@ function resumeFromSim() {
   const rest = e.moves.slice(s.i);
   const lead = new Float32Array([0, startPt[0], startPt[1], safe, 0, startPt[0], startPt[1], Math.max(startPt[2], sb.zmax) + 2, 2, startPt[0], startPt[1], startPt[2]]);
   const first = new Float32Array(lead.length + rest.length); first.set(lead); first.set(rest, lead.length);
-  const entries = [{ op: e.op, tool: e.tool, moves: first }, ...tl.entries.slice(s.ei + 1).map(x => ({ op: x.op, tool: x.tool, moves: x.moves }))];
+  const cut = e.op.moves === e.moves && e.op.caps?.length * 4 === e.moves.length ? e.op.caps.slice(s.i / 4) : null; // keep the slowdowns with their moves
+  const caps = cut ? new Float32Array(cut.length + 3) : null; if (caps) caps.set(cut, 3);
+  const entries = [{ op: e.op, tool: e.tool, moves: first, ...(caps ? { caps } : {}) }, ...tl.entries.slice(s.ei + 1).map(x => ({ op: x.op, tool: x.tool, moves: x.moves }))];
   const dlg = modal({
     title: 'Resume from here', iconName: 'simulate', narrow: true,
     body: `<p class="muted-p">Writes a G-code file that starts at <b>${fmtTime(at)}</b> into the job, in <b>${esc(e.op.name)}</b> (${esc(toolLabel(e.tool))}) at X${startPt[0].toFixed(2)} Y${startPt[1].toFixed(2)} Z${startPt[2].toFixed(2)}, then carries on with the rest of the program.</p>
@@ -4392,7 +4611,7 @@ async function restoreEdit(direction) {
 function openSearch() {
   const commands = [
     ['Import part', importPart], ['Machine setup', openMachineDialog], ['Add my machine', () => openMachineWizard()], ['Tool library', openToolDialog],
-    ['AI toolpaths', () => openPlanDialog()], ['Compare AI plans', () => openPlanDialog(true)],
+    ['AI toolpaths', () => openPlanDialog()], ['Instant plan without AI', () => runInstant()], ['Can I make this part?', openPartCheck], ['Plan the sides', openSides], ['Compare AI plans', () => openPlanDialog(true)],
     ['Optimize toolpaths', () => compareExisting()], ['Test AI repairs', () => compareExisting(true)],
     ['Job review', reviewJob], ['Generate all toolpaths', () => generateAll()], ['See the finished result', () => showResult()], ['Simulate all', () => startSim()],
     ['GPU replay', gpuReplay], ['Post (save G-code)', openPostDialog], ['Undo', () => restoreEdit('undo')], ['Redo', () => restoreEdit('redo')],
@@ -4498,7 +4717,9 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
     }
     check();
     if (!rows.length) throw new Error('No options to compare.');
-    chosen = await chooseTrial(rows, esc, fmtTime, same); check();
+    const plans = candidates.some(c => c.plan);
+    chosen = await chooseTrial(rows, esc, fmtTime, same, plans ? learn.favourite(state.learn) : null); check();
+    if (plans && state.settings.learnOn !== false) learn.learnPick(state.learn, chosen?.name, !chosen);
   } finally {
     clearTimeout(persistT);
     swap(chosen?.data || original);
@@ -4508,6 +4729,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
     for (const op of state.ops) if (op.moves) viewer.setToolpath(op.id, op.moves, { visible: op.visible !== false });
     status('Ready'); renderTree(); renderProps(); updateTotals(); persist();
   }
+  if (chosen) markPlanned();
   if (chosen) { toast(chosen.block ? `${chosen.name} applied. Still to fix: ${chosen.block}` : `${chosen.name} applied. Check what each operation covers before posting.`, chosen.block ? 'warn' : 'ok'); reviewJob(); autoResult(); }
 }
 function applyTrialPlan(plan, mode, deburr) {
@@ -4582,7 +4804,7 @@ function installJobTools() {
   $('#replayBtn').onclick = gpuReplay;
   $('#reviewJob').onclick = reviewJob;
   $('#quickPost').onclick = openPostDialog;
-  window.addEventListener('pagehide', () => { if (projects.active && !restoringHistory) persist(); });
+  window.addEventListener('pagehide', () => { learnFromEdits(); if (projects.active && !restoringHistory) persist(); });
   refreshReview();
 }
 

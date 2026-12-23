@@ -4,11 +4,15 @@
 import { buildHeightmap, cloneGrid, sample, NEG, toolProfile } from './field.js';
 import { runStrategy, resolveParams } from './strategies.js';
 import { link, rampDescents, orderPasses, orderLevels, orderGroups, packMoves } from './link.js';
-import { partSummary, refineHoles } from './features.js';
+import { partSummary, refineHoles, detectHoles, flatLevels } from './features.js';
 import { threadForHole } from './threads.js';
+import { exactShapes, uprightHoles, withExactHoles, insideCorners } from './cadfeatures.js';
+import { sideCover, pickSides } from './sides.js';
+import { reachable, endMillChain } from './makeable.js';
+import { cutterLoad } from './load.js';
 import { holderGeom } from '../tools.js';
 
-let model = null;          // { tris: Float32Array, bounds }
+let model = null;          // { tris: Float32Array, bounds, shapes: exact CAD shapes or null }
 const hmCache = new Map(); // key -> heightmap
 let remain = null;         // remaining-stock heightfield { grid, stock }
 
@@ -23,6 +27,12 @@ function heightmap(stock, margin, res) {
     hmCache.set(key, buildHeightmap(model.tris, gridBounds(stock, margin), res));
   }
   return hmCache.get(key);
+}
+
+// Round holes from above: read from the heights, measured on the mesh, and exact where the part came from a CAD file.
+function recognisedHoles(H) {
+  const holes = refineHoles(detectHoles(H, model.bounds), model.tris);
+  return model.shapes ? withExactHoles(holes, uprightHoles(model.shapes, model.bounds, (x, y) => sample(H, x, y))) : holes;
 }
 
 // Clamps / keep-out boxes become obstacles: the heightmap is raised over them (plus clearance).
@@ -413,7 +423,7 @@ function generate(msg) {
   if (q.clearance > room) { warn.push(`Clearance height ${+q.clearance} → ${+room.toFixed(1)} mm above the stock and clamps (top of the machine’s Z travel)`); q.clearance = room; }
   if (q.retract > q.clearance) q.retract = q.clearance;
   const useRemain = msg.useRemain && remain;
-  const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, fixtures: fixtures || [], remain: useRemain ? remain.grid : null };
+  const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, findHoles: () => recognisedHoles(H), fixtures: fixtures || [], remain: useRemain ? remain.grid : null };
   if (q.restOnly && !useRemain) warn.push('Rest machining needs the operations before this one — generate all to apply it');
   let out = runStrategy(op.type, ctx);
   const pat = patternSpec(op.params || {}, stock);
@@ -463,7 +473,7 @@ self.onmessage = (e) => {
   const msg = e.data;
   try {
     if (msg.cmd === 'setModel') {
-      model = { tris: msg.tris, bounds: msg.bounds };
+      model = { tris: msg.tris, bounds: msg.bounds, shapes: msg.faceId ? exactShapes(msg.tris, msg.faceId) : null };
       hmCache.clear();
       self.postMessage({ id: msg.id, ok: true });
     } else if (msg.cmd === 'analyze') {
@@ -472,8 +482,24 @@ self.onmessage = (e) => {
       const h = heightmap(msg.stock, 2, res);
       const summary = partSummary(h, model.bounds, msg.stock);
       // exact sizes from the mesh; holes drilled to a tap-drill size are marked with their thread
-      summary.holes = refineHoles(summary.holes, model.tris).map(h => { const t = threadForHole(h.diameter); return t ? { ...h, tapDrillFor: `${t.name}×${t.pitch}` } : h; });
+      summary.holes = recognisedHoles(h).slice(0, 60).map(h => { const t = threadForHole(h.diameter); return t ? { ...h, tapDrillFor: `${t.name}×${t.pitch}` } : h; });
+      if (model.shapes) {
+        summary.exactFromCAD = true;
+        const r = [...new Set(insideCorners(model.shapes).map(c => c.r))].sort((a, b) => a - b); if (r.length) summary.insideCornerRadii = r.slice(0, 8);
+        const across = model.shapes.cylinders.filter(c => c.hollow && c.sweep > 300 && Math.abs(c.axis[2]) < 0.01); if (across.length) summary.holesFromTheSide = across.slice(0, 20).map(c => ({ diameter: Math.round(c.r * 2000) / 1000, axis: Math.abs(c.axis[0]) > 0.99 ? 'X' : Math.abs(c.axis[1]) > 0.99 ? 'Y' : 'angled' }));
+      }
       self.postMessage({ id: msg.id, ok: true, summary });
+    } else if (msg.cmd === 'check') { // can it be made with these tools, and from which sides
+      const { stock, tools, limits, spindle } = msg, b = model.bounds;
+      const h = heightmap(stock, 6, Math.max(0.12, Math.sqrt((b.xmax - b.xmin + 12) * (b.ymax - b.ymin + 12) / 250000)));
+      const holes = recognisedHoles(h).map(x => { const t = threadForHole(x.diameter); return t ? { ...x, tapDrillFor: `${t.name}×${t.pitch}` } : x; });
+      // how far a tool must stick out for each hole: from its bottom to the highest thing the holder passes on the way down
+      for (const x of holes) { let top = x.top; for (let a = 0; a < 48; a++) for (const r of [6, 12, 18]) top = Math.max(top, sample(h, x.x + r * Math.cos(a * Math.PI / 24), x.y + r * Math.sin(a * Math.PI / 24))); x.needs = Math.round((top - x.bottom) * 10) / 10; }
+      const opts = { holes, spindle, maxDiameter: limits?.maxToolDiameter || Infinity };
+      const reach = reachable(h, tools, b, opts);
+      const floors = flatLevels(h).filter(f => f.z > b.zmin + 0.01 && f.z < b.zmin + 3 && f.z < b.zmax - 0.5).map(f => ({ z: f.z, thickness: f.z - b.zmin }));
+      self.postMessage({ id: msg.id, ok: true, holes, reach, floors, chain: endMillChain(reach, tools), corners: model.shapes ? insideCorners(model.shapes) : [],
+        sides: pickSides(sideCover(model.tris, b, { stockBottom: b.zmin - stock.zmin }), 0), exact: !!model.shapes });
     } else if (msg.cmd === 'generate') {
       const r = generate(msg);
       self.postMessage({ id: msg.id, ok: true, ...r }, [r.moves.buffer]);
@@ -493,9 +519,18 @@ self.onmessage = (e) => {
         ramped = r.added; skipped = r.skipped;
         if (ramped || skipped) moves = packMoves(r.moves);
       }
+      // how hard the cutter works, and a lower feed where that is too much
+      let caps = null, load = null;
+      if (msg.load && remain && moves.length) {
+        const list = [];
+        for (let i = 0; i < moves.length; i += 4) list.push({ t: moves[i], x: moves[i + 1], y: moves[i + 2], z: moves[i + 3] });
+        const r = cutterLoad(list, { tool: msg.tool, grid: cloneGrid(remain.grid), ...msg.load });
+        load = r.stats;
+        if (r.caps.some(c => c > 0)) { moves = packMoves(r.moves); caps = Float32Array.from(r.caps); }
+      }
       if (remain) stampMoves(moves, msg.tool);
       const copy = new Float32Array(moves);
-      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped }, [copy.buffer]);
+      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped, caps, load }, [copy.buffer]);
     }
   } catch (err) {
     self.postMessage({ id: msg.id, ok: false, error: String(err && err.stack || err) });

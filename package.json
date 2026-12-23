@@ -1,16 +1,16 @@
 {
   "name": "datum-cam",
-  "version": "2.9.1",
+  "version": "2.10.0",
   "description": "AI-assisted CAM for CNC machines using Claude / ChatGPT subscriptions via their CLIs",
   "main": "electron/main.js",
   "scripts": {
-    "test": "node scripts/make-sample.mjs && node scripts/make-test-part.mjs && node test/engine.test.mjs && node test/post.test.mjs && node test/fileset.test.mjs && node test/gouge.test.mjs && node test/link.test.mjs && node test/lead.test.mjs && node test/slice.test.mjs && node test/merge-spring.test.mjs && node test/ncsender.test.mjs && node test/adaptive.test.mjs && node test/order.test.mjs && node test/machinemodel.test.mjs && node test/update.test.mjs && node test/finish.test.mjs && node test/leftover.test.mjs && node test/pattern.test.mjs && node test/stickout.test.mjs && node test/templates.test.mjs && node test/dogbone.test.mjs && node test/tap.test.mjs && node test/cadmesh.test.mjs && node test/simedges.test.mjs && node test/sim.test.mjs && node test/cliinstall.test.mjs && node test/checks.test.mjs && node test/holeroute.test.mjs && node test/strategylab.test.mjs && node test/planfix.test.mjs && node test/toolimport.test.mjs && node test/plunge.test.mjs && node test/clip.test.mjs && node test/csp.test.mjs && node test/thread.test.mjs && node test/machinecad.test.mjs && node test/fusionscript.test.mjs && node test/sanitize.test.mjs",
+    "test": "node scripts/make-sample.mjs && node scripts/make-test-part.mjs && node test/engine.test.mjs && node test/post.test.mjs && node test/fileset.test.mjs && node test/gouge.test.mjs && node test/link.test.mjs && node test/lead.test.mjs && node test/slice.test.mjs && node test/merge-spring.test.mjs && node test/ncsender.test.mjs && node test/adaptive.test.mjs && node test/order.test.mjs && node test/machinemodel.test.mjs && node test/update.test.mjs && node test/finish.test.mjs && node test/leftover.test.mjs && node test/pattern.test.mjs && node test/stickout.test.mjs && node test/templates.test.mjs && node test/dogbone.test.mjs && node test/tap.test.mjs && node test/cadmesh.test.mjs && node test/simedges.test.mjs && node test/sim.test.mjs && node test/cliinstall.test.mjs && node test/checks.test.mjs && node test/holeroute.test.mjs && node test/strategylab.test.mjs && node test/planfix.test.mjs && node test/toolimport.test.mjs && node test/plunge.test.mjs && node test/partshape.test.mjs && node test/partcheck.test.mjs && node test/load.test.mjs && node test/autoplan.test.mjs && node test/clip.test.mjs && node test/csp.test.mjs && node test/thread.test.mjs && node test/machinecad.test.mjs && node test/fusionscript.test.mjs && node test/sanitize.test.mjs",
     "start": "node server/index.js",
     "postinstall": "node scripts/make-sample.mjs && node scripts/make-sample-machine.mjs",
     "samples": "node scripts/make-sample.mjs && node scripts/make-sample-machine.mjs",
     "app": "electron .",
     "dist": "node scripts/make-icon.mjs && npm run samples && node scripts/prepare-dist.mjs && electron-builder --win --x64 --publish never",
-    "test:desktop": "electron test/desktop-smoke.mjs && electron test/desktop-plancheck.mjs",
+    "test:desktop": "electron test/desktop-smoke.mjs && electron test/desktop-plancheck.mjs && electron test/desktop-planning.mjs",
     "test:stress": "node scripts/make-test-part.mjs && node test/bracket.stress.mjs"
   },
   "keywords": [],
