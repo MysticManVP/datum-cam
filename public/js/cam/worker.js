@@ -423,7 +423,7 @@ function generate(msg) {
   if (q.clearance > room) { warn.push(`Clearance height ${+q.clearance} → ${+room.toFixed(1)} mm above the stock and clamps (top of the machine’s Z travel)`); q.clearance = room; }
   if (q.retract > q.clearance) q.retract = q.clearance;
   const useRemain = msg.useRemain && remain;
-  const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, findHoles: () => recognisedHoles(H), fixtures: fixtures || [], fixtureGap: clear, walls: model.shapes ? model.shapes.walls : null, remain: useRemain ? remain.grid : null };
+  const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, findHoles: () => recognisedHoles(H), fixtures: fixtures || [], fixtureGap: clear, walls: model.shapes ? model.shapes.walls : null, remain: useRemain ? remain.grid : null, left: msg.seeStock && remain ? remain.grid : null };
   if (q.restOnly && !useRemain) warn.push('Rest machining needs the operations before this one — generate all to apply it');
   let out = runStrategy(op.type, ctx);
   const pat = patternSpec(op.params || {}, stock);
@@ -464,7 +464,7 @@ function generate(msg) {
   const stickoutNeeded = stickoutCheck(packed, tool, [H, useRemain ? remain.grid : null], warn, machine?.spindle);
   return {
     moves: packed, warnings: warn, travelSaved, stickoutNeeded, ...(out.cycle ? { cycle: out.cycle } : {}),
-    resolved: { stepover: q.stepover, stepdown: q.stepdown, resolution: res, ...(ctx.tabs ? { tabs: ctx.tabs.length } : {}), clearanceZ: topRef + q.clearance, retractZ: topRef + q.retract },
+    resolved: { stepover: q.stepover, stepdown: q.stepdown, resolution: res, ...(ctx.tabs ? { tabs: ctx.tabs.length, tabAt: ctx.tabs, tabTop: (q.bottom ?? model.bounds.zmin) + (Number(q.tabHeight) || 0) } : {}), clearanceZ: topRef + q.clearance, retractZ: topRef + q.retract },
     ms: Math.round(performance.now() - t0),
   };
 }
@@ -504,6 +504,8 @@ self.onmessage = (e) => {
     } else if (msg.cmd === 'generate') {
       const r = generate(msg);
       self.postMessage({ id: msg.id, ok: true, ...r }, [r.moves.buffer]);
+    } else if (msg.cmd === 'stockHeights') { // how high the stock still stands at these points
+      const g = remain?.grid; self.postMessage({ id: msg.id, ok: true, z: msg.points.map(([x, y]) => { const i = g ? Math.round((x - g.x0) / g.res) : -1, j = g ? Math.round((y - g.y0) / g.res) : -1; return !g || i < 0 || j < 0 || i >= g.nx || j >= g.ny ? null : g.data[j * g.nx + i]; }) });
     } else if (msg.cmd === 'stockReset') {
       stockReset(msg.stock);
       self.postMessage({ id: msg.id, ok: true });

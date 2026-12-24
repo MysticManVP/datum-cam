@@ -15,6 +15,7 @@ function phaseOf(op, ctx) {
     if (tool?.type === 'spot' || Number(p.spotOnly) > 0) return 1;
     return 6;
   }
+  if (t === 'contour2d' && p.tabs) return 6.8; // cuts the part free: everything else first, while it is still held
   if (ROUGH.has(t)) return p.restOnly ? 3 : 2;
   if (WALL.has(t)) return p.restOnly ? 3 : 4;
   if (t === 'flat') return 5;
@@ -104,6 +105,7 @@ export function smartOrder(allOps, ctx = {}) {
     const ph = phaseOf(o, ctx);
     if (thinFinishers.has(o.id)) reasons.push(`Finishing the thin wall right after roughing it, while it still has support (${nm(o)}).`);
     else if (ph === 7) reasons.push(`Moved ${nm(o)} to the end: deburring and engraving go last.`);
+    else if (ph === 6.8) reasons.push(`Moved ${nm(o)} near the end: it cuts the part free, so everything else is done while the stock still holds it.`);
     else if (ph === 6.5) reasons.push(`Moved ${nm(o)} after the drilling and boring it follows: threads need the finished hole.`);
     else if (ph === 6.2) reasons.push(`Moved ${nm(o)} after finishing and drilling: boring opens up holes that are already started.`);
     else if (ph === 6) reasons.push(`Moved ${nm(o)} after finishing: holes are made once the surfaces are done.`);

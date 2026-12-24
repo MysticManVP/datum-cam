@@ -7,7 +7,7 @@ const text = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ')
 const norm = s => text(s, 300).toLowerCase().replace(/[^\p{L}\p{N}.]+/gu, ' ').trim();
 
 // Settings that say something about taste. Heights, picked points and sizes belong to one part, so they are never learned.
-export const HABITS = { stepover: 'stepover', stepdown: 'stepdown', radialLeave: 'stock left on walls', axialLeave: 'stock left on floors', direction: 'cutting direction', rampAngle: 'ramp angle', springPasses: 'spring passes', finishPasses: 'finishing passes', finishPass: 'finishing wall pass', tabs: 'holding tabs', tabCount: 'number of tabs', tabHeight: 'tab height', tabWidth: 'tab width', cornerRelief: 'corner relief', onionSkin: 'onion skin', cycle: 'drilling cycle', zigzag: 'both-ways passes', stepUps: 'step-up passes', shallowMode: 'shallow pattern', pitch: 'helix pitch' };
+export const HABITS = { stepover: 'stepover', stepdown: 'stepdown', radialLeave: 'stock left on walls', axialLeave: 'stock left on floors', direction: 'cutting direction', rampAngle: 'ramp angle', springPasses: 'spring passes', finishPasses: 'finishing passes', finishPass: 'finishing wall pass', wallFinish: 'how 2D contours finish the wall', tabs: 'holding tabs', tabCount: 'number of tabs', tabHeight: 'tab height', tabWidth: 'tab width', cornerRelief: 'corner relief', onionSkin: 'onion skin', cycle: 'drilling cycle', zigzag: 'both-ways passes', stepUps: 'step-up passes', shallowMode: 'shallow pattern', pitch: 'helix pitch' };
 const same = (a, b) => String(a ?? '') === String(b ?? '') || (a !== '' && b !== '' && a != null && b != null && Math.abs(Number(a) - Number(b)) < 1e-6);
 
 // What the user changed in one planned operation. planned / now: { type, params, toolId, tool }

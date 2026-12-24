@@ -71,7 +71,7 @@ function checkMoves(m, tool, intended) {
 
 const pickTool = type => {
   const ok = OPS[type].tools;
-  if (type === 'tap') return DEFAULT_TOOLS.find(t => t.type === 'tap' && t.diameter === 5); // M5: tap drill 4.2
+  if (type === 'tap') return { id: 'tap5', number: 20, type: 'tap', diameter: 5, pitch: 0.8, flutes: 3, fluteLength: 12.5, shankDiameter: 5, material: 'HSS', name: 'M5×0.8 tap' }; // M5: tap drill 4.2
   if (type === 'face') return DEFAULT_TOOLS.find(t => t.id === 'T1');
   if (type === 'thread') return DEFAULT_TOOLS.find(t => t.id === 'T16'); // fits the Ø4.2 (M5) holes
   return DEFAULT_TOOLS.find(t => ok.includes(t.type));

@@ -114,13 +114,29 @@ app.whenReady().then(async () => {
   step('Tools are dragged into another order and the numbers follow');
   const lib = "JSON.parse(localStorage.getItem('datum.global')).tools", was = await run(lib + '.map(t => [t.id, t.number])'), used = await run(op + '.toolId');
   await run("click('#btnSettings'); click('#setTools')"); await until("q('[data-grip]')", 'tool library'); await settle(300);
-  await run(`(() => { const g = q('[data-grip="0"]'), r = i => q('[data-row="' + i + '"]').getBoundingClientRect(); g.setPointerCapture = () => {}; const ev = (t, y) => g.dispatchEvent(new PointerEvent(t, { clientY: y, button: 0, pointerId: 1, bubbles: true })); ev('pointerdown', r(0).top + 5); ev('pointermove', r(2).bottom - 2); window.dropTool = () => ev('pointerup', 0); })()`);
-  await shot('tool-drag'); await run('dropTool()'); await settle(1100);
-  let nowTools = await run(lib + '.map(t => [t.id, t.number])'); const ids = was.map(t => t[0]), nrs = was.map(t => t[1]).sort((a, b) => a - b);
-  assert.deepEqual(nowTools, [ids[1], ids[2], ids[0], ...ids.slice(3)].map((id, i) => [id, nrs[i]]), 'first tool is third, the two before it moved up');
+  // real mouse input, in small steps: a faked drag once hid that the row could only move one place
+  const ids = was.map(t => t[0]), n = ids.length, now = () => run(lib + '.map(t => [t.id, t.number])');
+  const mid = (i, what = 'data-row') => run(`(() => { const e = q('[${what}="${i}"]'); const b = e.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+  const drag = async (from, to, picture) => {
+    wc.invalidate(); await wc.capturePage(); await settle(250); // a hidden window takes no mouse input until this view has been drawn
+    await run("window.downs = 0; q('[data-grip]').closest('table').addEventListener('pointerdown', () => window.downs++, { once: true }); true");
+    const a = await mid(from, 'data-grip'), b = await mid(to), y1 = b.y + Math.sign(b.y - a.y) * 6, mouse = (type, y, x = a.x) => wc.sendInputEvent({ type, x, y, button: 'left', clickCount: 1, modifiers: type === 'mouseUp' ? [] : ['leftButtonDown'] });
+    mouse('mouseMove', a.y); mouse('mouseDown', a.y);
+    for (let s = 1; s <= 40; s++) { mouse('mouseMove', Math.round(a.y + (y1 - a.y) * s / 40), a.x + (s % 3) * 40); await settle(8); }
+    if (picture) await shot(picture); mouse('mouseUp', y1); await settle(1100); assert.equal(await run('window.downs'), 1, 'the mouse reached the list');
+  };
+  const numbered = list => list.map((id, i) => [id, i + 1]);
+  await drag(0, n - 1, 'tool-drag'); assert.deepEqual(await now(), numbered([...ids.slice(1), ids[0]]), 'from the top to the very bottom in one drag');
+  await drag(n - 1, 0); assert.deepEqual(await now(), numbered(ids), 'and back to the top in one drag');
+  await drag(1, 6); assert.deepEqual(await now(), numbered([ids[0], ...ids.slice(2, 7), ids[1], ...ids.slice(7)]), 'five places down'); await drag(6, 1); assert.deepEqual(await now(), numbered(ids));
   assert.equal(await run(op + '.toolId'), used, 'the operation keeps its cutter');
   await run(`q('[data-grip="2"]').focus(); for (const _ of [1, 2]) document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))`); await settle(1100);
-  assert.deepEqual(await run(lib + '.map(t => t.id)'), ids, 'and back again with the keyboard'); await run("click('#tDone')");
+  assert.deepEqual(await now(), numbered([ids[2], ids[0], ids[1], ...ids.slice(3)]), 'the keyboard works too'); await drag(0, 2);
+  // a list that starts at 3 is put right with the button, and deleting a tool leaves no gap
+  await run(`document.querySelectorAll('[data-k=number]').forEach((e, i) => { e.value = i + 3; e.onchange(); })`); await settle(1100); assert.equal((await now())[0][1], 3);
+  await run("click('#tNumber')"); await settle(1100); assert.deepEqual(await now(), numbered(ids));
+  const free = ids.findIndex((id, i) => i > 2 && id !== used); await run(`click('[data-del="${free}"]')`); await settle(1100); assert.deepEqual(await now(), numbered(ids.filter((_, i) => i !== free)), 'no gap after deleting');
+  await run("click('#tDone')");
 
   step('Tools for the plan: suggested ones are ticked, and only ticked ones are used');
   await run("if (!q('#chatPanel').classList.contains('hidden')) click('#chatClose'); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }))"); await until("q('#aTools')", 'plan dialog'); await until("/Suggested/.test(q('#aToolsNote').innerText)", 'suggestion');
@@ -159,6 +175,10 @@ app.whenReady().then(async () => {
   await run("if (q('#simPlay')) { const s = q('.load-scroll'); s.scrollLeft = s.scrollWidth / 2; const b = s.getBoundingClientRect(); s.dispatchEvent(new MouseEvent('click', { clientX: b.left + 50, clientY: b.top + 50, bubbles: true })); }"); await settle(1500); await shot('load-zoomed');
   const slider = +(await run("q('#simSlider').value")); assert.ok(slider > 480 && slider < 540, 'clicking the graph moves the simulation there: ' + slider);
   await run("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))"); assert.equal(await run("!q('.load-big') && q('#simbar').classList.contains('on')"), true, 'Escape closes only the graph');
+
+  step('The app never adds taps, also not after a restart');
+  await wc.reload(); await settle(1500); await until("document.querySelector('#btnSettings')", 'the app again'); await settle(1500);
+  assert.ok(!(await run(lib)).some(t => t.type === 'tap'), 'no taps added');
 
   assert.deepEqual(errors, [], 'no page errors');
   console.log('desktop assistant test passed');

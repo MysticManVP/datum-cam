@@ -57,7 +57,7 @@ const span = (loops, f) => { let lo = Infinity, hi = -Infinity; for (const l of 
   const { T, b, stock } = load('../assets/demo/circle-diamond-square.stl');
   const H = buildHeightmap(T, { xmin: stock.xmin - 6, ymin: stock.ymin - 6, xmax: stock.xmax + 6, ymax: stock.ymax + 6 }, 0.2);
   const run = (type, tool, over = {}, extra = {}) => {
-    const { q, warn } = resolveParams(type, { ...opDefaults(type), ...over }, tool, machine);
+    const { q, warn } = resolveParams(type, { ...opDefaults(type), wallFinish: 'off', ...over }, tool, machine);
     return runStrategy(type, { H, tool, q, stock, part: b, warn, tris: T, ...extra });
   };
   // 2D Contour around the boss (bottom at the boss foot, all edges): boss loop r=13, hole loop r<=2

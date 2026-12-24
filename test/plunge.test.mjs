@@ -66,7 +66,7 @@ export function bites(m, tool, stock, before = null) {
   return out;
 }
 
-const pick = type => type === 'thread' ? DEFAULT_TOOLS.find(t => t.id === 'T16') : type === 'face' ? DEFAULT_TOOLS.find(t => t.id === 'T1') : DEFAULT_TOOLS.find(t => OPS[type].tools.includes(t.type));
+const pick = type => type === 'tap' ? { id: 'tap5', number: 20, type: 'tap', diameter: 5, pitch: 0.8, flutes: 3, fluteLength: 12.5, shankDiameter: 5, material: 'HSS', name: 'M5×0.8 tap' } : type === 'thread' ? DEFAULT_TOOLS.find(t => t.id === 'T16') : type === 'face' ? DEFAULT_TOOLS.find(t => t.id === 'T1') : DEFAULT_TOOLS.find(t => OPS[type].tools.includes(t.type));
 // drills and taps go straight down by design, bores and threads follow drilled holes, and pointed cutters have a tip that can
 const ALLOWED = new Set(['drill', 'tap', 'bore', 'thread', 'chamfer2d', 'engrave', 'vcarve']);
 const tight = { xmin: -2, ymin: -2, zmin: 0, xmax: 122, ymax: 82, zmax: 37 }, big = { xmin: -15, ymin: -15, zmin: 0, xmax: 135, ymax: 95, zmax: 38 };

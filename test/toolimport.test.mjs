@@ -55,7 +55,7 @@ assert.deepEqual(toolRows({ tools: [{ type: 'face', diameter: 22 }, { type: 'vbi
 
 let n = 0; const id = () => 'X' + ++n;
 const added = toolsToAdd([rows[1].tool, { type: 'flat', name: 'By hand', diameter: '8', flutes: '', fluteLength: '' }], DEFAULT_TOOLS, id);
-assert.deepEqual(added.map(t => t.number), [18, 19]);
+assert.deepEqual(added.map(t => t.number), [13, 14]);
 assert.deepEqual([added[1].diameter, added[1].flutes, added[1].fluteLength, added[1].shankDiameter], [8, 2, 20, 8]);
 assert.throws(() => toolsToAdd([rows[3].tool], [], id), /needs a diameter/);
 assert.throws(() => toolsToAdd([{ type: 'vbit', name: 'V', diameter: 6 }], [], id), /tip angle/);

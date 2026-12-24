@@ -162,7 +162,9 @@ The folder button at the top left shows every project on this computer, with fol
 - **Learns how you like things:** from what you change in plans, what you write in the notes box and which of the three plans you pick. Change the same thing twice and the instant plan does it by itself. See it, delete it or turn it off in *Settings → Learned from you*. It stays on this computer, and goes to your AI provider only as part of a plan request.
 - **Cutter load:** estimates how far the cutter bends along the path and lowers the feed only in the heavy spots. It is an estimate, so listen to your machine. The simulation shows it as a graph; click it for the whole job.
 - **Zero on the stock or on the part:** choose which one the work origin's corner belongs to. Zero on the part is handy for cut-outs from a bigger sheet: jog to where the part's corner should be.
-- **Tool order:** drag tools by the dots in the library, and the tool numbers follow.
+- **Tool order:** drag tools by the dots in the library to any place. The numbers follow the list: 1, 2, 3 …
+- **Holding tabs:** placed only where stock is left beside the cut. Switch them on or off and set how many when you make toolpaths; their size is a machine setting.
+- **Coolant:** one setting for the machine, which a setup or a single operation can change.
 
 ### Job tools
 
@@ -186,7 +188,7 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 - **Pattern and mirror** any operation (grid, circle or mirror). Mirrored copies keep climb milling.
 - **G-code / Pause** operations: M0, M1, a message or your own G-code between operations.
 - **Thread milling:** the Thread operation works out the thread from each hole's size (ISO metric coarse or fine, or UNC), cuts it in radial passes plus a spring pass, and only threads holes drilled to a tap-drill size. It refuses a cutter too big for the hole, and the library includes small thread mills for M4 to M12. Any spindle speed works, so it's the way to thread on a router.
-- **Tapping** with a tap tool library: `G84` where the controller supports it, a floating-holder block on grbl, grblHAL and Marlin. Only holes drilled for that tap are tapped, and a spindle that can't turn slowly enough to keep the feed within the machine's limits is refused.
+- **Tapping** with your own taps: `G84` where the controller supports it, a floating-holder block on grbl, grblHAL and Marlin. Only holes drilled for that tap are tapped, and a spindle that can't turn slowly enough to keep the feed within the machine's limits is refused.
 - **Corner reliefs:** dogbone or T-bone cuts on 2D Contour and 2D Pocket, so square parts fit milled pockets.
 
 ### Shop floor
@@ -222,6 +224,8 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 | Face, 2D Adaptive, V-Carve, 2D Pocket, 2D Contour (with tabs), Slot, Trace, Thread, Bore, Circular, Engrave, 2D Chamfer | Drill, peck, chip-break, dwell | Adaptive Clearing, Pocket Clearing, Steep and Shallow, Parallel, Contour (waterline), Scallop, Pencil, Horizontal, Flat, Ramp, Spiral, Radial, Morphed Spiral, Project |
 
 All strategies support climb or conventional milling, radial and axial stock to leave, ramp and helix entries, and keep-tool-down linking with minimal-lift retracts.
+
+**Rough, finish, then step down.** A 2D Contour leaves a little on the wall, takes it off at the same depth, and then goes deeper. It can also finish the whole wall in one pass at the end, or cut straight to size.
 
 **No straight plunges.** End mills ramp into material at the *Ramp angle* (3° by default). A contour sinks along its own wall from one depth to the next without lifting, and anywhere else a toolpath would drop into material, including after tabs and trimmed air cuts, it zigzags down along the path instead. Rapids go over material that is still standing. Only drills, taps and pointed cutters go straight down.
  A tool library and feeds-and-speeds calculator cover 16 materials.

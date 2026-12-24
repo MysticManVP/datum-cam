@@ -36,7 +36,7 @@ const stockD = { xmin: partD.xmin - 2, ymin: partD.ymin - 2, zmin: partD.zmin, x
 
 const gen = (type, T, part, stock, params = {}) => {
   const warn = [];
-  const { q, warn: w2 } = resolveParams(type, { ...opDefaults(type), ...params }, tool, machine);
+  const { q, warn: w2 } = resolveParams(type, { ...opDefaults(type), wallFinish: 'off', ...params }, tool, machine);
   warn.push(...w2);
   const m = R + 3;
   const H = buildHeightmap(T, { xmin: stock.xmin - m, ymin: stock.ymin - m, xmax: stock.xmax + m, ymax: stock.ymax + m }, 0.1);

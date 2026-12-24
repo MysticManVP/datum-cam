@@ -7,6 +7,7 @@ const mm = v => String(+Number(v).toFixed(3));
 
 /**
  * s: { summary (partSummary), chain: [tool ids, biggest first: the fewest end mills that reach what can be reached], tools, limits, quality, deburr,
+ *      tabs: { on, count, width, height } and margins { left, right, front, back } (mm of stock beside the part): cut it free and leave tabs,
  *      habits(type, tool) -> params the user always sets, side: { levels, order } when this is one side of several }
  */
 export function autoPlan(s) {
@@ -21,6 +22,17 @@ export function autoPlan(s) {
   const big = chain[0] || mills.find(t => t.diameter <= Math.max(3, smallSide / 3) && Number(t.fluteLength) >= t.diameter) || mills[mills.length - 1], rest = chain.slice(1);
   const topGap = p.stockTopZ - p.partTopZ, flatTop = p.flatLevels.some(f => Math.abs(f.z - p.partTopZ) < 0.05), depth = p.stockTopZ - p.partBottomZ;
   const below = p.flatLevels.some(f => f.z < p.partTopZ - 0.05), margin = p.stockSize.x - p.partSize.x > 0.1 || p.stockSize.y - p.partSize.y > 0.1, curved = p.freeformAreaPercent >= 3;
+  // held by tabs: the stock beside the part stays up to the height of the tabs, and a cut-out leaves them at the very end
+  let hold = null;
+  if (s.tabs?.on) {
+    const room = s.margins || {}, cutters = [big, ...rest].filter((t, i, a) => a.indexOf(t) === i && t.type === 'flat' && reach(t) >= depth), sides = t => Object.keys(room).filter(k => room[k] >= t.diameter + 1.6);
+    const tool = cutters.find(t => sides(t).length > 1) || cutters.find(t => sides(t).length), low = p.flatLevels.filter(f => f.z > p.partBottomZ + 0.05 && f.z < p.partBottomZ + s.tabs.height - 0.01).reduce((m, f) => Math.min(m, f.z), Infinity);
+    const height = Math.min(s.tabs.height, low - p.partBottomZ);
+    if (!cutters.length) warnings.push('No tabs: none of your flat end mills reaches the bottom of the part beside its walls.');
+    else if (!tool) warnings.push(`No tabs: there is not enough stock beside the part to hold on to. With the Ø${mm(cutters[cutters.length - 1].diameter)} cutter you need at least ${mm(cutters[cutters.length - 1].diameter + 3.5)} mm of stock on two sides.`);
+    else if (height < 0.6) warnings.push(`No tabs: the part has a floor only ${mm(height)} mm above its bottom, so they would be too thin.`);
+    else hold = { tool, sides: sides(tool), height, z: +mm(p.partBottomZ + height) };
+  }
   if (topGap > 0.05 && flatTop) {
     const wide = tools.filter(t => ['face', 'flat'].includes(t.type) && fits(t)).sort((a, b) => b.diameter - a.diameter)[0] || big;
     add('face', 'Face the top', wide, {}, `Takes the ${mm(topGap)} mm above the part off in one flat pass`);
@@ -42,6 +54,7 @@ export function autoPlan(s) {
       if (below || flatTop) for (const t of [big, ...rest]) add('flat', `Finish floors, Ø${mm(t.diameter)}`, t, { radialLeave: 0, axialLeave: 0 }, 'Takes the last thin layer off flat areas');
     }
   }
+  if (hold) for (const o of operations) if (['adaptive', 'contour', 'scallop'].includes(o.type)) o.params.bottom = Math.max(hold.z, Number(o.params.bottom ?? -Infinity));
   // holes, by size
   const sizes = new Map(); for (const h of p.holes || []) { const k = mm(h.diameter); if (!sizes.has(k)) sizes.set(k, []); sizes.get(k).push(h); }
   for (const [d, list] of sizes) {
@@ -57,10 +70,16 @@ export function autoPlan(s) {
       else if (major) warnings.push(`The Ø${d} holes could be ${thread} threads. You have no thread mill that fits, so they are left plain.`);
     }
   }
+  if (hold) {
+    const through = (p.enclosedPockets || []).filter(k => k.floor <= p.partBottomZ + 0.05).length, tool = rest[rest.length - 1] && reach(rest[rest.length - 1]) >= depth ? rest[rest.length - 1] : hold.tool;
+    if (through) add('pocket2d', 'Open the through pockets', tool, { top: +mm(hold.z + 0.4), bottom: p.partBottomZ }, 'Takes out the thin floor the roughing left in them');
+    add('contour2d', `Cut out with tabs, Ø${mm(hold.tool.diameter)}`, hold.tool, { side: 'outer only', top: +mm(hold.z + 0.4), bottom: p.partBottomZ }, `Cuts the part free last and leaves tabs on the ${hold.sides.join(', ')} side${hold.sides.length > 1 ? 's' : ''}, where there is stock to hold it`);
+    Object.assign(operations[operations.length - 1].params, { tabs: true, tabCount: s.tabs.count, tabWidth: s.tabs.width, tabHeight: +mm(hold.height), tabMode: 'auto (avoids clamps)' });
+  }
   if (deburr) { const v = tools.find(t => ['chamfer', 'vbit'].includes(t.type) && fits(t)); if (v) add('chamfer2d', 'Break the edges', v, { width: 0.3 }, 'You asked for chamfered edges'); else warnings.push('No chamfer tool or V-bit for the edges.'); }
   const n = new Set(operations.map(o => o.toolId)).size;
-  return { summary: `${operations.length} operations with ${n} cutter${n === 1 ? '' : 's'}: ${rough ? 'roughing' : 'roughing, then finishing'}${sizes.size ? ', then holes' : ''}. Made from fixed rules, without AI.`,
-    setupNotes: 'Hold the part so that nothing is in the way of the outside walls: tape and glue, a fixture, or tabs you add yourself. Zero as shown in the setup.', operations, warnings, newTools: [] };
+  return { hold, summary: `${operations.length} operations with ${n} cutter${n === 1 ? '' : 's'}: ${rough ? 'roughing' : 'roughing, then finishing'}${sizes.size ? ', then holes' : ''}. Made from fixed rules, without AI.`,
+    setupNotes: hold ? `Hold the stock itself, clear of the outside walls. The part stays in it on tabs of ${mm(hold.height)} mm; cut them off afterwards. Zero as shown in the setup.` : 'Hold the part so that nothing is in the way of the outside walls: tape and glue, or a fixture. Zero as shown in the setup.', operations, warnings, newTools: [] };
 }
 
 // Which cutters suit this job, before anything is planned: those of the instant plan, a drill and a tap or thread mill for each

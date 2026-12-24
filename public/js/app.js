@@ -3,13 +3,13 @@ import { Viewer } from './viewer.js';
 import { loadModelFile, flatten, prepareGeometry, geometryStats, ACCEPT, UNIT_SCALE } from './loaders.js';
 import { OPS, GROUPS, opDefaults, HELP } from './ops.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { moveTool, DEFAULT_TOOLS, TOOL_TYPES, MATERIALS, RIGIDITY, calcFeeds, clampFeeds, toolLabel, holderGeom, canReplace, DEFAULT_HOLDER } from './tools.js';
+import { moveTool, renumber, DEFAULT_TOOLS, TOOL_TYPES, MATERIALS, RIGIDITY, calcFeeds, clampFeeds, toolLabel, holderGeom, canReplace, DEFAULT_HOLDER } from './tools.js';
 import { POSTS, postProcess, estimateTime, bounds as moveBounds } from './post.js';
 import { StockView, SimClient, COMPARE_LEGEND } from './sim.js';
 import { Timeline } from './cam/stockcore.js';
 import { requireComplete, inspectMotion, travelCheck } from './checks.js';
 import { threadForHole } from './cam/threads.js';
-import { cleanProject, cleanTool, cleanTools, cleanName, cleanFeeds, isRawCode, countRawCode } from './sanitize.js';
+import { COOLANTS, cleanMachinePrefs, cleanProject, cleanTool, cleanTools, cleanName, cleanFeeds, isRawCode, countRawCode } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial, brief } from './strategylab.js';
 import { scoreOf, leftoverIssues, allowedActions, checkPlan } from './planfix.js';
 import { ProjectPanel, cleanIndex, isOpen, drawThumb } from './projectpanel.js';
@@ -52,7 +52,7 @@ const DEFAULT_LIMITS = { maxFeedXY: 5000, maxFeedZ: 1500, rapid: 5000, minRPM: 8
 const state = {
   provider: 'claude',
   machine: { name: 'Generic CNC router', units: 'mm', upAxis: 'Z', envelope: { min: [0, 0, 0], max: [800, 800, 100] }, tableZ: 0, placement: [50, 50], showModel: true, limits: { ...DEFAULT_LIMITS }, ai: null, modelName: null, simpleModel: null, modelSource: 'simple',
-    rigidity: 'hobby', accel: { x: 500, y: 500, z: 200 }, junction: 0.01, timeFactor: 1 },
+    coolant: 'off', tabs: { width: 6, height: 2 }, rigidity: 'hobby', accel: { x: 500, y: 500, z: 200 }, junction: 0.01, timeFactor: 1 },
   settings: { smartOrder: true, trimAir: true, safeMode: false, autoFix: true, deburr: false, fixtureClearance: 3, toolChange: 'pause', probe: { x: 0, y: 0, plate: 15, feed: 100, depth: 30 }, ncsender: { enabled: false, host: 'localhost', port: 8090 } },
   cutLog: {},
   learn: learn.freshLearn(),
@@ -211,7 +211,7 @@ const partKey = id => `part:${id}`;
 const activeProject = () => projects.list.find(p => p.id === projects.active);
 const freshProject = () => ({ part: null, stock: DEFAULT_STOCK(), material: state.material || 'Aluminum 6061', ops: [], selected: 'setup', chat: [], summary: null, lastPlan: null, fixtures: [], placement: null, setups: [], activeSetup: null });
 
-const serializeOp = op => ({ id: op.id, type: op.type, name: op.name, toolId: op.toolId, params: op.params, feeds: op.feeds, feedsAuto: op.feedsAuto, visible: op.visible, reason: op.reason });
+const serializeOp = op => ({ id: op.id, type: op.type, name: op.name, toolId: op.toolId, params: op.params, feeds: op.feeds, feedsAuto: op.feedsAuto, coolantOwn: !!op.coolantOwn, visible: op.visible, reason: op.reason });
 function serializeProject() {
   snapshotActive();
   return {
@@ -220,7 +220,7 @@ function serializeProject() {
     part: state.part ? { name: state.part.name, units: state.part.units, upAxis: state.part.upAxis, rotation: state.part.rotation } : null,
     // top-level stock/fixtures/placement/ops/part.rotation above always mirror the active setup (older versions read those)
     activeSetup: state.activeSetup,
-    setups: state.setups.map(su => ({ id: su.id, name: su.name, workOffset: su.workOffset, flipped: !!su.flipped, rotation: su.rotation, stock: su.stock, fixtures: su.fixtures, placement: su.placement, selected: su.selected, side: su.side || null, ops: (su.liveOps || su.ops || []).map(serializeOp) })),
+    setups: state.setups.map(su => ({ id: su.id, name: su.name, workOffset: su.workOffset, flipped: !!su.flipped, rotation: su.rotation, stock: su.stock, fixtures: su.fixtures, placement: su.placement, selected: su.selected, side: su.side || null, coolant: su.coolant || null, ops: (su.liveOps || su.ops || []).map(serializeOp) })),
   };
 }
 function persist() {
@@ -245,7 +245,7 @@ async function restore() {
     const g = JSON.parse(localStorage.getItem('datum.global') || 'null') || old;
     if (g && Array.isArray(g.tools)) { g.tools = cleanTools(g.tools, Object.keys(TOOL_TYPES), () => 'T' + uid()); if (!g.tools.length) delete g.tools; }
     if (g?.learn) g.learn = learn.cleanLearn(g.learn);
-    if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) } }
+    if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) }, ...cleanMachinePrefs(g[k]) }
       : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
     if (state.machine.cad) machineCad = await store.get('machineCad') || null;
     const mf = useCadModel() ? null : await store.get('machineFile');
@@ -416,6 +416,7 @@ function initSetups() {
     state.setups.push(su); state.activeSetup = su.id;
   }
   if (!state.setups.some(s => s.id === state.activeSetup)) state.activeSetup = state.setups[0].id;
+  syncCoolant(); // the machine's coolant can have changed since this job was saved
 }
 function snapshotActive() {
   const su = activeSetup(); if (!su) return;
@@ -453,7 +454,7 @@ function addSetup({ flipped = false, rotation, stock, fixtures, name } = {}) {
   snapshotActive();
   const cur = activeSetup();
   const su = { id: uid(), name: name || nextSetupName(), workOffset: nextWorkOffset(), flipped, rotation: rotation || [...(state.part?.rotation || cur?.rotation || [0, 0, 0])],
-    stock: stock || structuredClone(state.stock), fixtures: fixtures || structuredClone(state.fixtures || []), placement: Array.isArray(state.placement) ? [...state.placement] : null, selected: 'setup', ops: [], liveOps: [] };
+    stock: stock || structuredClone(state.stock), fixtures: fixtures || structuredClone(state.fixtures || []), placement: Array.isArray(state.placement) ? [...state.placement] : null, coolant: cur?.coolant || null, selected: 'setup', ops: [], liveOps: [] };
   state.setups.push(su);
   return su;
 }
@@ -620,8 +621,44 @@ function closeMenus() { document.querySelectorAll('.menu').forEach(m => m.remove
 // Feeds & speeds: material + machine stiffness + "safe first cut" + what the user reported from real cuts.
 const cutKey = (tool, material = state.material) => `${tool.type}|${(+tool.diameter).toFixed(2)}|${material}`;
 function feedsFor(type, tool, ae) {
-  return calcFeeds(type, tool, state.material, state.machine.limits, { rigidity: state.machine.rigidity, safe: state.settings.safeMode, log: state.cutLog[cutKey(tool)], ...(ae > 0 ? { ae } : {}) });
+  return { ...calcFeeds(type, tool, state.material, state.machine.limits, { rigidity: state.machine.rigidity, safe: state.settings.safeMode, log: state.cutLog[cutKey(tool)], ...(ae > 0 ? { ae } : {}) }), coolant: coolantOf() };
 }
+const autoFeeds = (op, tool) => ({ ...feedsFor(op.type, tool), coolant: op.feeds?.coolant ?? coolantOf() });
+
+// ---- coolant and tabs: the machine has a preference, a setup can differ, and so can a single operation (coolantOwn)
+const COOLANT_NAMES = { off: 'Off', air: 'Air blast', mist: 'Mist', flood: 'Flood' };
+const coolantOf = (su = activeSetup()) => COOLANTS.includes(su?.coolant) ? su.coolant : state.machine.coolant || 'off';
+function syncCoolant() {
+  for (const su of state.setups || []) {
+    const c = coolantOf(su);
+    for (const op of su.id === state.activeSetup ? state.ops : su.liveOps || su.ops || []) if (!op.coolantOwn && !toolless(op)) op.feeds = { ...op.feeds, coolant: c };
+  }
+}
+function setCoolant(v, setups = [activeSetup()]) { // null = as the machine
+  for (const su of setups) if (su) su.coolant = COOLANTS.includes(v) ? v : null;
+  syncCoolant(); renderTree(); persistSoon();
+}
+const tabSize = () => cleanMachinePrefs(state.machine).tabs;
+// A new tab size also goes to the cuts that still had the old one, not to those the user gave their own.
+function setTabSize(width, height) {
+  const was = tabSize(), now = state.machine.tabs = cleanMachinePrefs({ tabs: { width, height } }).tabs; if (was.width === now.width && was.height === now.height) return;
+  for (const op of (state.setups || []).flatMap(su => su.id === state.activeSetup ? state.ops : su.liveOps || su.ops || [])) {
+    if (op.type !== 'contour2d' || Number(op.params.tabWidth) !== was.width || Number(op.params.tabHeight) !== was.height) continue;
+    op.params = { ...op.params, tabWidth: now.width, tabHeight: now.height }; if (op.params.tabs && op.status === 'ok') op.status = 'pending';
+  }
+}
+// What the toolpaths window starts with: what was chosen last time, else tabs when the stock leaves room for them
+function tabWish() {
+  const s = state.settings.planTabs, m = stockMargins();
+  return { on: s ? !!s.on : !!m && Object.values(m).filter(v => v >= 8).length > 1, count: Math.max(1, Math.min(40, Math.round(Number(s?.count) || 4))) };
+}
+function stockMargins() {
+  const b = state.part?.bounds, s = b && stockBox(); if (!s) return null;
+  return { left: b.xmin - s.xmin, right: s.xmax - b.xmax, front: b.ymin - s.ymin, back: s.ymax - b.ymax };
+}
+const planTabs = t => ({ ...(t || tabWish()), ...tabSize() });
+// How a plan's 2D contours finish the wall: at every depth, for a fine finish in one pass over the whole wall
+const wallFinishFor = quality => /roughing only/i.test(quality) ? 'off' : /fine|surface/i.test(quality) ? 'once at full depth' : 'at every depth';
 
 // ------------------------------------------------------------------ operations timeline (bottom bar)
 function renderTimeline() {
@@ -759,9 +796,9 @@ function renderOpProps(P, op) {
     const fp = [
       { key: 'rpm', label: 'Spindle speed', unit: 'rpm' }, { key: 'feed', label: 'Cutting feed', unit: 'mm/min' },
       { key: 'plunge', label: 'Plunge feed', unit: 'mm/min' }, { key: 'ramp', label: 'Ramp / lead feed', unit: 'mm/min' },
-      { key: 'coolant', label: 'Coolant', type: 'select', options: ['off', 'air', 'mist', 'flood'] },
     ];
-    body += `<div class="fields">${fp.map(p => { const x = field(p, f[p.key], v => { op.feeds = { ...op.feeds, [p.key]: v }; op.feedsAuto = false; invalidate(op); }); binds.push(x.bind); return x.html; }).join('')}</div>`;
+    const jobCoolant = `as the setup (${coolantOf()})`;
+    body += `<div class="fields">${fp.map(p => { const x = field(p, f[p.key], v => { op.feeds = { ...op.feeds, [p.key]: v }; op.feedsAuto = false; invalidate(op); }); binds.push(x.bind); return x.html; }).join('')}${(x => { binds.push(x.bind); return x.html; })(field({ key: 'coolant', label: 'Coolant', type: 'select', options: [jobCoolant, ...COOLANTS] }, op.coolantOwn ? f.coolant || 'off' : jobCoolant, v => { op.coolantOwn = COOLANTS.includes(v); op.feeds = { ...op.feeds, coolant: op.coolantOwn ? v : coolantOf() }; persistSoon(); renderProps(); }))}</div>`;
     body += `<div style="padding:0 10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"><button id="calcFeeds">${icon('spark', 15)}Calculate feeds for ${esc(state.material)}</button><span class="conf">Confidence: ${esc((tool ? feedsFor(op.type, tool).confidence : '') || 'starting point')}</span></div>
       <div style="padding:8px 10px 0"><button id="rateCut">${icon('tools', 15)}Rate this cut</button> <span class="muted-p">Tell me how it went — future feeds adjust.</span></div>`;
   } else {
@@ -825,9 +862,9 @@ function renderOpProps(P, op) {
   if (P.querySelector('#simOne')) P.querySelector('#simOne').onclick = () => startSim([op]);
   if (P.querySelector('#aiOne')) P.querySelector('#aiOne').onclick = () => { toggleChat(true); sendChat(`Review the operation "${op.name}" (id ${op.id}) for my machine and material and tune its parameters/feeds if it would improve it. Explain briefly.`); };
   const ft = P.querySelector('#f_tool');
-  if (ft) ft.onchange = () => { op.toolId = ft.value; op.feeds = feedsFor(op.type, toolById(op.toolId)); op.feedsAuto = true; invalidate(op); viewer.setTool(toolById(op.toolId), spindleOf()); renderProps(); renderTree(); };
+  if (ft) ft.onchange = () => { op.toolId = ft.value; op.feeds = autoFeeds(op, toolById(op.toolId)); op.feedsAuto = true; invalidate(op); viewer.setTool(toolById(op.toolId), spindleOf()); renderProps(); renderTree(); };
   const cf = P.querySelector('#calcFeeds');
-  if (cf) cf.onclick = () => { op.feeds = feedsFor(op.type, tool); op.feedsAuto = true; invalidate(op); renderProps(); };
+  if (cf) cf.onclick = () => { op.feeds = autoFeeds(op, tool); op.feedsAuto = true; invalidate(op); renderProps(); };
   P.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => startPick(op, b.dataset.pick));
   P.querySelectorAll('[data-pickclr]').forEach(b => b.onclick = () => { op.params[b.dataset.pickclr] = []; invalidate(op); renderProps(); renderMarkers(); });
   P.querySelectorAll('.pts-edit').forEach(ta => ta.onchange = () => {
@@ -860,6 +897,7 @@ function renderSetupProps(P) {
       <label>Height (Z)</label><div class="unit"><input id="sH" value="${esc(s.fixed[2])}" /><span>mm</span></div>
       <label>Top offset</label><div class="unit"><input id="sTop" value="${esc(s.top)}" /><span>mm</span></div>`}
       <label>Work offset<small>Which G54–G59 this setup uses</small></label><select id="sOffset">${WORK_OFFSETS.map(w => `<option ${w === (activeSetup()?.workOffset || 'G54') ? 'selected' : ''}>${w}</option>`).join('')}</select>
+      <label>Coolant<small>For every operation without its own</small></label><select id="sCool"><option value="">As the machine (${esc(state.machine.coolant || 'off')})</option>${COOLANTS.map(c => `<option value="${c}" ${c === activeSetup()?.coolant ? 'selected' : ''}>${COOLANT_NAMES[c]}</option>`).join('')}</select>
       <label>Work origin is on<small>${onPart() ? 'Zero where that corner of the finished part should be' : 'Zero on a corner or the centre of the stock'}</small></label>${originToggle()}
       <label>Work origin</label><div style="display:flex;gap:4px"><select id="sWcs" style="flex:1;min-width:0">${Object.keys(ZERO_SPOTS).map(w => `<option value="${w}" ${w === s.wcs ? 'selected' : ''}>${ZERO_SPOTS[w].label}</option>`).join('')}</select><button id="zeroBtn" title="Zero-point wizard">${icon('pick', 14)}</button></div>
       ${state.part ? `<label>Real stock thickness<small>Measured — updates every operation</small></label><div style="display:flex;gap:4px"><div class="unit" style="flex:1"><input id="sThk" value="${stockThickness().toFixed(2)}" /><span>mm</span></div><button id="sThkGo" title="Apply and regenerate">${icon('check', 14)}</button></div>` : ''}
@@ -905,6 +943,7 @@ function renderSetupProps(P) {
     su.workOffset = so.value; persistSoon(); renderTree();
     if (clash) toast(`${clash.name} also uses ${so.value} — give each setup its own work offset`, 'warn');
   }; }
+  P.querySelector('#sCool').onchange = e => setCoolant(e.target.value);
   const zb = P.querySelector('#zeroBtn'); if (zb) zb.onclick = openZeroWizard;
   const tg = P.querySelector('#sThkGo'); if (tg) tg.onclick = async () => {
     const t = Number(P.querySelector('#sThk').value), partH = state.part.bounds.zmax - state.part.bounds.zmin;
@@ -1020,7 +1059,7 @@ function renderMachineProps(P) {
       <div class="stat"><span>Model</span><span>${esc(m.modelName || 'none')}</span></div>
     </div>
     <div class="box"><h4>LIMITS USED FOR TOOLPATHS</h4>
-      ${[['Max feed XY', l.maxFeedXY, 'mm/min'], ['Max feed Z', l.maxFeedZ, 'mm/min'], ['Rapid', l.rapid, 'mm/min'], ['Spindle', `${l.minRPM}–${l.maxRPM}`, 'rpm'], ['Max depth of cut', `${l.maxDOC} mm / ${l.maxDOCxD}×D`, ''], ['Max width of cut', l.maxWOC, 'mm'], ['Max slotting depth', `${l.maxSlotDepth} mm / ${l.maxSlotDepthxD}×D`, ''], ['Max tool Ø', l.maxToolDiameter, 'mm'], ['Controller', POSTS[l.controller]?.name || l.controller, '']]
+      ${[['Max feed XY', l.maxFeedXY, 'mm/min'], ['Max feed Z', l.maxFeedZ, 'mm/min'], ['Rapid', l.rapid, 'mm/min'], ['Spindle', `${l.minRPM}–${l.maxRPM}`, 'rpm'], ['Max depth of cut', `${l.maxDOC} mm / ${l.maxDOCxD}×D`, ''], ['Max width of cut', l.maxWOC, 'mm'], ['Max slotting depth', `${l.maxSlotDepth} mm / ${l.maxSlotDepthxD}×D`, ''], ['Max tool Ø', l.maxToolDiameter, 'mm'], ['Controller', POSTS[l.controller]?.name || l.controller, ''], ['Coolant', COOLANT_NAMES[m.coolant] || 'Off', ''], ['Holding tabs', `${tabSize().width} × ${tabSize().height}`, 'mm']]
         .map(([a, b, c]) => `<div class="stat"><span>${a}</span><span>${esc(b)} ${c}</span></div>`).join('')}
     </div>
     ${m.ai ? `<div class="reason"><b>AI (${esc(m.ai.provider)}):</b> ${esc(m.ai.notes || '')}</div>` : ''}
@@ -1219,8 +1258,8 @@ function addOp(type, init = {}) {
   const count = state.ops.filter(o => o.type === type).length + 1;
   const op = {
     id: uid(), type, name: cleanName(init.name) || `${OPS[type].name}${count > 1 ? ' ' + count : ''}`, toolId: tool ? tool.id : null,
-    params: { ...opDefaults(type), ...(init.params || {}) },
-    feeds: tool ? { ...feedsFor(type, tool), ...(init.feeds || {}) } : {}, feedsAuto: !init.feeds || !Object.keys(init.feeds).length,
+    params: { ...opDefaults(type), ...(type === 'contour2d' ? { tabWidth: tabSize().width, tabHeight: tabSize().height } : {}), ...(init.params || {}) },
+    feeds: tool ? { ...feedsFor(type, tool), ...(init.feeds || {}), coolant: COOLANTS.includes(init.feeds?.coolant) ? init.feeds.coolant : coolantOf() } : {}, feedsAuto: !Object.keys(init.feeds || {}).some(k => k !== 'coolant'), coolantOwn: !noTool && COOLANTS.includes(init.feeds?.coolant),
     reason: cleanName(init.reason, 600), status: 'pending', visible: true, moves: null, warnings: [],
   };
   const idx = init.after ? state.ops.findIndex(o => o.id === init.after) + 1 : state.ops.length;
@@ -1263,7 +1302,8 @@ const rampFor = op => NO_RAMP.has(op.type) || !['flat', 'bull', 'ball', 'face'].
 const NO_LOAD = new Set(['drill', 'tap', 'thread', 'chamfer2d', 'engrave', 'vcarve']);
 const loadFor = op => NO_LOAD.has(op.type) || !['flat', 'bull', 'ball', 'face'].includes(toolById(op.toolId)?.type) ? null
   : { feeds: op.feeds, material: state.material, spindle: spindleOf(), slow: state.settings.loadGuard !== false };
-const needsStock = op => trimFor(op) || !!op.params?.restOnly || rampFor(op) > 0 || !!loadFor(op);
+const seesStock = op => op.type === 'contour2d' && (!!op.params?.tabs || !/^off$/i.test(op.params?.wallFinish || 'off')); // tabs and wall finishing depend on what earlier operations left
+const needsStock = op => seesStock(op) || trimFor(op) || !!op.params?.restOnly || rampFor(op) > 0 || !!loadFor(op);
 
 // Clamps / keep-out zones as boxes in part coordinates (positions are entered from the stock's front-left corner).
 function fixtureBoxes() {
@@ -1329,10 +1369,17 @@ async function prepareStock(op) {
 async function finishWithStock(op, tool, req, raw) {
   let r = raw;
   if (op.params?.restOnly) r = await workOn(0, 'generate', { ...req, useRemain: true });
+  else if (seesStock(op)) r = await workOn(0, 'generate', { ...req, seeStock: true });
   refreshFeeds(op, r); // before the load is worked out, which depends on them
   const t = await workOn(0, 'stockApply', { moves: r.moves, tool, trim: trimFor(op), ramp: rampFor(op), load: loadFor(op) });
   r = { ...r, moves: t.moves, caps: t.caps, load: t.load, trace: t.trace, ...(trimFor(op) ? { trim: { saved: t.saved, runs: t.removedRuns } } : {}) };
   if (t.skipped) r.warnings = [...(r.warnings || []), `${t.skipped} spot(s) are too narrow to ramp into, so the cutter stays on top of them. Drill them first, or use a smaller cutter.`];
+  // does this operation cut away tabs an earlier one left?
+  for (const p of state.ops.slice(0, state.ops.indexOf(op))) {
+    const at = p.status === 'ok' && p.visible !== false && p.params?.tabs ? p.stats?.resolved?.tabAt : null; if (!at?.length) continue;
+    const { z } = await workOn(0, 'stockHeights', { points: at }), gone = z.filter(h => h !== null && h < p.stats.resolved.tabTop - 0.3).length;
+    if (gone) r.warnings = [...(r.warnings || []), `Cuts away ${gone} of the ${at.length} tabs of “${p.name}”. Move this operation before it, or keep its bottom above the tabs.`];
+  }
   return r;
 }
 
@@ -1938,6 +1985,9 @@ function openMachineDialog() {
       <h5>CUTTING LIMITS — TOOLPATHS NEVER EXCEED THESE</h5>
       <div class="fields">${fieldsHtml([['maxFeedXY', 'Max feed XY', 'mm/min', l.maxFeedXY], ['maxFeedZ', 'Max feed Z', 'mm/min', l.maxFeedZ], ['rapid', 'Rapid rate', 'mm/min', l.rapid], ['minRPM', 'Min spindle', 'rpm', l.minRPM], ['maxRPM', 'Max spindle', 'rpm', l.maxRPM], ['maxDOC', 'Max depth of cut', 'mm', l.maxDOC], ['maxDOCxD', 'Max depth of cut', '×D', l.maxDOCxD], ['maxWOC', 'Max width of cut', 'mm', l.maxWOC], ['maxSlotDepth', 'Max full-width slot depth', 'mm', l.maxSlotDepth], ['maxSlotDepthxD', 'Max slot depth', '×D', l.maxSlotDepthxD], ['maxToolDiameter', 'Max tool diameter', 'mm', l.maxToolDiameter]])}
         <label>Controller</label><select data-k="controller">${Object.entries(POSTS).map(([k, p]) => `<option value="${k}" ${k === l.controller ? 'selected' : ''}>${p.name}</option>`).join('')}</select></div>
+      <h5>YOUR PREFERENCES ON THIS MACHINE</h5>
+      <div class="fields"><label>Coolant<small>A setup or a single operation can differ</small></label><select data-k="coolant">${COOLANTS.map(c => `<option value="${c}" ${c === (m.coolant || 'off') ? 'selected' : ''}>${COOLANT_NAMES[c]}</option>`).join('')}</select>
+        ${fieldsHtml([['tabs.width', 'Tab width', 'mm', tabSize().width], ['tabs.height', 'Tab height', 'mm', tabSize().height]])}</div>
     </div></div>`,
     foot: `<button id="mFit">${icon('fit', 15)}View machine</button><button id="mFromMachine" title="Read the limits and travel straight from your controller through ncSender">${icon('machine', 15)}Get settings from machine</button><span style="flex:1"></span><button id="mCancel">Cancel</button><button class="primary" id="mSave">Save machine</button>`,
   });
@@ -2021,6 +2071,9 @@ function openMachineDialog() {
       if (k.startsWith('sm.')) return;
       if (k === 'name') m.name = v;
       else if (k === 'controller') { l.controller = v; state.post.post = v; }
+      else if (k === 'coolant') { m.coolant = COOLANTS.includes(v) ? v : 'off'; syncCoolant(); }
+      else if (k === 'tabs.width') setTabSize(num(v), tabSize().height);
+      else if (k === 'tabs.height') setTabSize(tabSize().width, num(v));
       else if (k.startsWith('env.')) { const [, mm, a] = k.split('.'), z = a === '2' ? plate : 0; if (num(v) != null) m.envelope[mm][+a] = Math.round((num(v) + z) * 1000) / 1000; }
       else if (k === 'tableZ') { if (num(v) != null && (!cad || num(v) >= 0)) { m.tableZ = Math.round((num(v) + plate) * 1000) / 1000; if (cad && (cad.spoilboard != null || num(v) > 0)) cad.spoilboard = num(v); } }
       else l[k] = num(v) ?? l[k];
@@ -2106,10 +2159,10 @@ function openToolDialog() {
     const at = $('#modal .modal-body')?.scrollTop || 0;
     const dlg = modal({
       title: 'Tool library', iconName: 'tools',
-      body: `<p class="muted-p" style="margin:0 0 8px">Drag a tool by the dots on its left side to move it. The tool numbers follow the order.</p><table class="grid tool-table"><tr><th></th>${cols.map(c => `<th style="width:${c[2]}px">${c[1]}</th>`).join('')}<th></th></tr>
+      body: `<p class="muted-p" style="margin:0 0 8px">Drag a tool by the dots on its left side to any place in the list. Moving or deleting a tool numbers the list 1, 2, 3 … from the top.</p><table class="grid tool-table"><tr><th></th>${cols.map(c => `<th style="width:${c[2]}px">${c[1]}</th>`).join('')}<th></th></tr>
         ${state.tools.map((t, i) => `<tr data-row="${i}"><td><button class="grip" data-grip="${i}" title="Drag to move this tool (or use the arrow keys)" aria-label="Move T${esc(t.number)} ${esc(t.name || '')}"></button></td>${cols.map(([k]) => `<td>${k === 'type' ? `<select data-i="${i}" data-k="${k}">${Object.entries(TOOL_TYPES).map(([v, n]) => `<option value="${v}" ${v === t.type ? 'selected' : ''}>${n}</option>`).join('')}</select>` : `<input data-i="${i}" data-k="${k}" value="${esc(toolCell(t, k))}" placeholder="${esc(toolPlaceholder(t, k))}" />`}</td>`).join('')}<td><button class="ghost" data-del="${i}">${icon('trash', 15)}</button></td></tr>`).join('')}
       </table>`,
-      foot: `<button id="tAdd">${icon('plus', 15)}Add tool</button><button id="tReset">Reset to defaults</button><span style="flex:1"></span><button class="primary" id="tDone">Done</button>`,
+      foot: `<button id="tAdd">${icon('plus', 15)}Add tool</button><button id="tNumber" title="Number the tools from the top of the list, without gaps">Number 1, 2, 3 …</button><button id="tReset">Reset to defaults</button><span style="flex:1"></span><button class="primary" id="tDone">Done</button>`,
     });
     dlg.querySelectorAll('[data-k]').forEach(el => el.onchange = () => {
       const t = state.tools[+el.dataset.i], k = el.dataset.k;
@@ -2122,7 +2175,7 @@ function openToolDialog() {
     dlg.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
       const t = state.tools[+b.dataset.del];
       if (state.ops.some(o => o.toolId === t.id)) return toast('Tool is used by an operation', 'warn');
-      state.tools.splice(+b.dataset.del, 1); persistSoon(); draw();
+      state.tools.splice(+b.dataset.del, 1); renumber(state.tools); persistSoon(); draw();
     });
     const body = dlg.querySelector('.modal-body'); body.scrollTop = at;
     const place = (from, to, keep) => { if (to < 0 || to >= state.tools.length || to === from) return draw(keep ? from : -1); state.tools = moveTool(state.tools, from, to); persistSoon(); draw(keep ? to : -1); };
@@ -2131,21 +2184,25 @@ function openToolDialog() {
       g.onkeydown = e => { const d = { ArrowUp: -1, ArrowDown: 1 }[e.key]; if (d) { e.preventDefault(); place(from, from + d, true); } };
       g.onpointerdown = e => {
         if (e.button) return;
-        e.preventDefault(); g.setPointerCapture(e.pointerId); row.classList.add('moving');
+        e.preventDefault(); row.classList.add('moving');
+        // listen on the window: moving the row in the page would end a pointer capture after the first step
+        const stop = new AbortController(), on = (type, fn) => window.addEventListener(type, ev => { if (ev.pointerId === e.pointerId) fn(ev); }, { signal: stop.signal });
         const rows = () => [...row.parentElement.querySelectorAll('tr[data-row]')];
         const shown = rows().map(r => r.querySelector('[data-k=number]').value); let y = e.clientY, timer = 0;
         const follow = () => { // the row goes where the pointer is, and the numbers show what they will be
           for (const o of rows()) { if (o === row) continue; const b = o.getBoundingClientRect(), mid = b.top + b.height / 2, after = row.compareDocumentPosition(o) & Node.DOCUMENT_POSITION_FOLLOWING; if (after && y > mid) o.after(row); else if (!after && y < mid) { o.before(row); break; } }
           rows().forEach((r, i) => { r.querySelector('[data-k=number]').value = shown[i]; });
         };
-        g.onpointermove = m => { y = m.clientY; follow(); };
-        timer = setInterval(() => { const b = body.getBoundingClientRect(), d = y < b.top + 30 ? -12 : y > b.bottom - 30 ? 12 : 0; if (d) { body.scrollTop += d; follow(); } }, 30);
-        const end = keep => { clearInterval(timer); g.onpointermove = g.onpointerup = g.onpointercancel = null; keep ? place(from, rows().indexOf(row)) : draw(); };
-        g.onpointerup = () => end(true); g.onpointercancel = () => end(false);
+        timer = setInterval(() => { if (!row.isConnected) { clearInterval(timer); stop.abort(); return; } const b = body.getBoundingClientRect(), d = y < b.top + 30 ? -12 : y > b.bottom - 30 ? 12 : 0; if (d) { body.scrollTop += d; follow(); } }, 30);
+        const end = keep => { clearInterval(timer); stop.abort(); if (!row.isConnected) return; keep ? place(from, rows().indexOf(row)) : draw(); };
+        let idle = 0; // one move without a button can be the browser itself after the list changed; three mean the release was missed
+        on('pointermove', m => { if (m.buttons) idle = 0; else if (++idle > 2) return end(true); y = m.clientY; follow(); });
+        on('pointerup', () => end(true)); on('pointercancel', () => end(false));
       };
     });
     if (focus >= 0) dlg.querySelector(`[data-grip="${focus}"]`)?.focus();
     dlg.querySelector('#tAdd').onclick = () => openAddTool();
+    dlg.querySelector('#tNumber').onclick = () => { renumber(state.tools.sort((a, b) => (a.number || 0) - (b.number || 0))); persistSoon(); draw(); };
     dlg.querySelector('#tReset').onclick = () => { state.tools = structuredClone(DEFAULT_TOOLS); persistSoon(); draw(); };
     dlg.querySelector('#tDone').onclick = () => {
       closeModal(); renderProps(); renderTree();
@@ -2385,6 +2442,8 @@ function openPlanDialog(compare = false) {
         <label>Goal</label><select id="aQ"><option>Standard (rough + finish)</option><option>Fine finish (extra finishing passes)</option><option>Fast / roughing only</option><option>Production (cycle time first)</option></select>
         <label>Existing operations</label><select id="aRep"><option value="replace">Replace them</option><option value="append">Keep and append</option></select>
         <label>Deburr / chamfer edges<small>Add chamfer passes along the edges</small></label><input type="checkbox" id="aDeburr" ${state.settings.deburr ? 'checked' : ''} />
+        <label for="aTabs">Holding tabs<small id="aTabsNote">Small bridges that keep the part in the stock</small></label><div class="tab-pick"><input type="checkbox" id="aTabs" ${tabWish().on ? 'checked' : ''} /><input id="aTabN" type="number" min="1" max="40" step="1" value="${tabWish().count}" aria-label="How many tabs" /><span>tabs</span></div>
+        <label for="aCool">Coolant<small>For every operation. You can change it on a single one</small></label><select id="aCool">${COOLANTS.map(c => `<option value="${c}" ${c === coolantOf() ? 'selected' : ''}>${COOLANT_NAMES[c]}</option>`).join('')}</select>
         <label>Tools<small id="aToolsNote">Finding the ones that suit this part…</small></label><button type="button" id="aTools" aria-expanded="false">${icon('tools', 15)}<span>Tools</span></button>
         <div id="aToolList" class="tool-pick wide hidden"></div>
         <label>New cutters<small>The AI may add cutters I don’t have</small></label><input type="checkbox" id="aNewTools" />
@@ -2416,23 +2475,33 @@ function openPlanDialog(compare = false) {
     dlg.querySelector('#aRun').disabled = n === 0; dlg.querySelector('#aRun').title = n ? '' : 'Pick at least one tool';
   };
   list.innerHTML = `<div class="pick-row"><button type="button" class="ghost" data-pick="good">Suggested</button><button type="button" class="ghost" data-pick="all">All</button><button type="button" class="ghost" data-pick="none">None</button></div>${sorted.map(t => `<label class="chk"><input type="checkbox" data-t="${esc(t.id)}" checked /><b>${esc(toolLabel(t))}</b><span>${esc(t.name || '')}</span><i data-why="${esc(t.id)}"></i></label>`).join('')}`;
+  const tabsNow = () => ({ on: dlg.querySelector('#aTabs').checked, count: Math.max(1, Math.min(40, Math.round(Number(dlg.querySelector('#aTabN').value) || 4))) });
+  const tabNote = draft => { // where they can go, before anything is planned
+    const el = dlg.querySelector('#aTabsNote'), on = dlg.querySelector('#aTabs').checked, no = on && (draft?.warnings || []).find(w => w.startsWith('No tabs:')); dlg.querySelector('#aTabN').disabled = !on;
+    el.classList.toggle('warn-txt', !!no); el.textContent = !on ? 'Off: hold the part itself' : no || (draft?.hold ? `${tabSize().width} × ${+draft.hold.height.toFixed(2)} mm, where there is stock: ${draft.hold.sides.join(', ')}` : 'Small bridges that keep the part in the stock');
+  };
+  tabNote(null);
   const suggest = () => {
     if (!checked || !state.summary) return;
     const deburr = dlg.querySelector('#aDeburr').checked, quality = dlg.querySelector('#aQ').value;
-    why = suggestTools({ draft: draftPlan(checked, { quality, deburr }), holes: checked.holes, tools: state.tools, limits: state.machine.limits, deburr, curved: state.summary.freeformAreaPercent >= 3 });
+    const draft = draftPlan(checked, { quality, deburr, tabs: planTabs(tabsNow()) }); tabNote(draft);
+    why = suggestTools({ draft, holes: checked.holes, tools: state.tools, limits: state.machine.limits, deburr, curved: state.summary.freeformAreaPercent >= 3 });
     if (!why.size) why = null; if (!mineToo) picked = why ? new Set(why.keys()) : null;
     toolsUi();
   };
   dlg.querySelector('#aTools').onclick = e => { const open = list.classList.toggle('hidden'); e.currentTarget.setAttribute('aria-expanded', String(!open)); };
   list.onchange = () => { mineToo = true; picked = new Set([...list.querySelectorAll('[data-t]:checked')].map(c => c.dataset.t)); toolsUi(); };
   list.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { const w = b.dataset.pick; mineToo = w !== 'good'; picked = w === 'all' ? new Set(sorted.map(t => t.id)) : w === 'none' ? new Set() : why?.size ? new Set(why.keys()) : null; toolsUi(); });
-  for (const id of ['#aDeburr', '#aQ']) dlg.querySelector(id).addEventListener('change', suggest);
+  for (const id of ['#aTabs', '#aTabN']) dlg.querySelector(id).addEventListener('change', () => tabNote(null));
+  for (const id of ['#aDeburr', '#aQ', '#aTabs', '#aTabN']) dlg.querySelector(id).addEventListener('change', suggest);
   toolsUi();
   Promise.all([partCheck(), state.summary || analyzePart()]).then(([c]) => { if (!list.isConnected) return; checked = c; if (!c) why = null; suggest(); toolsUi(); }).catch(() => { why = null; if (list.isConnected) toolsUi(); });
   partCheck().then(c => { const el = dlg.querySelector('#aCheck'); if (!el || !c) return; el.innerHTML = checkSummaryHtml(c); el.querySelector('button')?.addEventListener('click', () => openPartCheck()); }).catch(() => { const el = dlg.querySelector('#aCheck'); if (el) el.remove(); });
   dlg.querySelector('#aRun').onclick = () => {
     state.material = dlg.querySelector('#aMat').value;
-    const opts = { compare: dlg.querySelector('#aVariants').value === '3', instant: dlg.querySelector('#aVariants').value === '0', all: sideSetups().length > 1 && dlg.querySelector('#aSides').value === 'all', quality: dlg.querySelector('#aQ').value, notes: dlg.querySelector('#aNotes').value, mode: dlg.querySelector('#aRep').value, deburr: dlg.querySelector('#aDeburr').checked, newTools: dlg.querySelector('#aNewTools').checked };
+    const opts = { compare: dlg.querySelector('#aVariants').value === '3', instant: dlg.querySelector('#aVariants').value === '0', all: sideSetups().length > 1 && dlg.querySelector('#aSides').value === 'all', quality: dlg.querySelector('#aQ').value, notes: dlg.querySelector('#aNotes').value, mode: dlg.querySelector('#aRep').value, deburr: dlg.querySelector('#aDeburr').checked, newTools: dlg.querySelector('#aNewTools').checked, tabs: tabsNow() };
+    state.settings.planTabs = opts.tabs;
+    { const c = dlg.querySelector('#aCool').value; if (c !== coolantOf()) setCoolant(c === state.machine.coolant ? null : c, opts.all ? sideSetups() : [activeSetup()]); }
     if (mineToo) opts.toolIds = [...picked]; // (untouched: each side gets the tools that suit it)
     state.settings.deburr = opts.deburr; persistSoon();
     closeModal();
@@ -2440,7 +2509,8 @@ function openPlanDialog(compare = false) {
   };
 }
 
-async function runPlan({ quality, notes, mode, compare = false, deburr = !!state.settings.deburr, newTools = false, instant = false, quiet = false, title = '', toolIds = null }) {
+async function runPlan({ quality, notes, mode, compare = false, deburr = !!state.settings.deburr, newTools = false, instant = false, quiet = false, title = '', toolIds = null, tabs = null }) {
+  tabs = planTabs(tabs); if (activeSetup()?.side?.order > 0) tabs.on = false; // the first side frees the part
   newTools = !compare && (newTools || wantsNewTool(notes)); // otherwise only the user's own cutters
   learnFromEdits(); // what was changed in the last plan, before it is replaced
   if (state.settings.learnOn !== false && !quiet) learn.learnNote(state.learn, notes);
@@ -2461,12 +2531,12 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     panel.status(`Part analysed: ${summary?.holes?.length || 0} holes, ${summary?.enclosedPockets?.length || 0} pockets, ${summary?.flatLevels?.length || 0} flat levels`);
     panel.phase('Checking what your cutters can reach', { from: panel.pos, to: 0.05, expectedMs: 6000 });
     let found = await partCheck(); const strict = !!toolIds; // a suggestion is only advice, the user's own selection is not
-    if (!toolIds && !instant && found) { const good = suggestTools({ draft: draftPlan(found, { quality, deburr }), holes: found.holes, tools: state.tools, limits: state.machine.limits, deburr, curved: summary?.freeformAreaPercent >= 3 }); if (good.size) toolIds = [...good.keys()]; }
+    if (!toolIds && !instant && found) { const good = suggestTools({ draft: draftPlan(found, { quality, deburr, tabs }), holes: found.holes, tools: state.tools, limits: state.machine.limits, deburr, curved: summary?.freeformAreaPercent >= 3 }); if (good.size) toolIds = [...good.keys()]; }
     planTools = toolIds ? Object.assign(new Set(toolIds), { strict }) : null;
     const usable = planTools ? state.tools.filter(t => planTools.has(t.id)) : state.tools;
     if (!usable.length) throw new Error('None of the tools you picked is in your library any more. Pick the tools again.');
     if (usable.length < state.tools.length) { found = await partCheck(usable); panel.status(`Using ${usable.length} of your ${state.tools.length} tools: ${usable.map(t => `T${t.number}`).join(', ')}`); }
-    const draft = draftPlan(found, { quality, deburr, tools: usable }), side = activeSetup()?.side || null;
+    const draft = draftPlan(found, { quality, deburr, tools: usable, tabs }), side = activeSetup()?.side || null;
     if (found) panel.status(`${VERDICTS[found.verdict]}${found.items.length ? `: ${found.items.filter(i => i.level !== 'info').length} thing(s) to know` : ''}`, found.verdict === 'no' ? 'bad' : 'ok');
     if (panel.cancelled) return;
     let r, plan;
@@ -2482,14 +2552,14 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     panel.status('Sent 4 views + feature analysis + your tools and machine limits');
     r = await runAI(panel, {
       kind: 'plan', images: shots, label: `${aiName()} is planning the toolpaths`,
-      prompt: planPrompt({ summary, material: state.material, setup: state.setups.length > 1 ? { name: activeSetup()?.name, workOffset: activeSetup()?.workOffset, flipped: !!activeSetup()?.flipped } : null, machine: { ...state.machine.limits, roomAboveStockTop: +(travelTop() - stockBox().zmax).toFixed(1), stiffness: RIGIDITY[state.machine.rigidity]?.name, safeFirstCut: !!state.settings.safeMode }, tools: usable, notPicked: state.tools.length - usable.length, newTools, quality, deburr, stock: stockBox(), draft, side: side?.note || '', learned: state.settings.learnOn === false ? '' : learn.forPrompt(state.learn, state.material, opNames()),
+      prompt: planPrompt({ summary, material: state.material, setup: state.setups.length > 1 ? { name: activeSetup()?.name, workOffset: activeSetup()?.workOffset, flipped: !!activeSetup()?.flipped } : null, machine: { ...state.machine.limits, roomAboveStockTop: +(travelTop() - stockBox().zmax).toFixed(1), stiffness: RIGIDITY[state.machine.rigidity]?.name, safeFirstCut: !!state.settings.safeMode }, tools: usable, notPicked: state.tools.length - usable.length, newTools, quality, deburr, tabs, stock: stockBox(), draft, side: side?.note || '', learned: state.settings.learnOn === false ? '' : learn.forPrompt(state.learn, state.material, opNames()),
         findings: (found?.items || []).filter(i => !side || !/^Needs \d+ sides|^Better the other way/.test(i.title)).map(i => `${i.title}. ${i.text}`),
         notes: [notes, fixtureBoxes().length ? `Clamps / keep-out zones (part coordinates, toolpaths must stay clear): ${JSON.stringify(fixtureBoxes().map(f => ({ kind: f.kind, x: [+f.xmin.toFixed(1), +f.xmax.toFixed(1)], y: [+f.ymin.toFixed(1), +f.ymax.toFixed(1)], top: +f.ztop.toFixed(1) })))}` : ''].filter(Boolean).join(String.fromCharCode(10)) }) + (compare ? compareInstruction : ''),
     });
     if (compare) {
       const plans = r.json?.plans;
       if (!Array.isArray(plans) || plans.length !== 3) throw new Error('The AI did not return three complete plans. Try again, or ask for one plan.');
-      await compareStrategies(plans.map((plan, i) => ({ plan, name: PLAN_NAMES[i] })), panel, { mode, deburr });
+      await compareStrategies(plans.map((plan, i) => ({ plan, name: PLAN_NAMES[i] })), panel, { mode, deburr, tabs, quality });
       return;
     }
     plan = r.json;
@@ -2502,7 +2572,7 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     before = { ops: state.ops, tools: state.tools, selected: state.selected, lastPlan: state.lastPlan, orderReasons: state.orderReasons };
     state.ops = structuredClone(state.ops); state.tools = structuredClone(state.tools);
     const mine = new Set(mode === 'append' ? state.ops.map(o => o.id) : []); // the user's own operations: never changed by the check
-    applyPlanOps(plan, mode, { deburr, newTools });
+    applyPlanOps(plan, mode, { deburr, newTools, tabs, quality });
     const cache = new Map();
     await generateAll(panel, { cache });
     if (panel.cancelled) { restore(); toast('Stopped — your previous operations were put back', 'warn'); return; }
@@ -2522,7 +2592,7 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     panel.close();
     const dlg = modal({ title: instant ? 'No plan' : 'AI toolpaths failed', iconName: 'warn', narrow: true, body: `<div class="err-line">${esc(e.message)}</div>${instant ? '' : '<p class="muted-p">You can still have a plan: the instant one is made on this computer, without AI.</p>'}`, foot: `<button id="mOk">Close</button>${instant ? '' : '<button class="primary" id="mInstant">Use the instant plan</button>'}` });
     dlg.querySelector('#mOk').onclick = closeModal;
-    if (!instant) dlg.querySelector('#mInstant').onclick = () => { closeModal(); runPlan({ quality, notes: '', mode, deburr, instant: true, toolIds }); };
+    if (!instant) dlg.querySelector('#mInstant').onclick = () => { closeModal(); runPlan({ quality, notes: '', mode, deburr, instant: true, toolIds, tabs }); };
   } finally { planTools = null; }
 }
 
@@ -2607,7 +2677,7 @@ async function setUpSides(sides) {
     const S = SIDES[s.side], fromBelow = i > 0 && s.side === (sides[0].side ^ 1), floor = i && s.levels.length ? Math.min(...s.levels.map(l => l.z)) : null;
     return { S, i, side: { id: s.id, order: i, of: sides.length, opposite: fromBelow, z0: floor }, name: `${i + 1} ${s.name}` };
   });
-  const setups = made.map(m => ({ id: m.i ? uid() : first.id, name: m.name, workOffset: WORK_OFFSETS[Math.min(m.i, WORK_OFFSETS.length - 1)], flipped: m.i > 0, rotation: turnedUp(base, m.S), stock: stockFor(m.S), fixtures: [], placement: null, selected: 'setup', ops: [], liveOps: [], side: m.side }));
+  const setups = made.map(m => ({ id: m.i ? uid() : first.id, name: m.name, workOffset: WORK_OFFSETS[Math.min(m.i, WORK_OFFSETS.length - 1)], flipped: m.i > 0, rotation: turnedUp(base, m.S), stock: stockFor(m.S), fixtures: [], placement: null, selected: 'setup', ops: [], liveOps: [], side: m.side, coolant: first.coolant || null }));
   // heights are measured from the lowest point of the part in each view
   const b = state.part.bounds, low = S => Math.min(...[b.xmin, b.xmax].flatMap(x => [b.ymin, b.ymax].flatMap(y => [b.zmin, b.zmax].map(z => S.to(x, y, z)[2]))));
   setups.forEach((su, i) => {
@@ -2643,11 +2713,11 @@ async function runAllSides(opts) {
 }
 
 // ---- the plan without AI (autoplan.js), also the AI's starting point
-function draftPlan(found, { quality, deburr, tools = state.tools }) {
+function draftPlan(found, { quality, deburr, tools = state.tools, tabs = null }) {
   if (!found || !state.summary) return null;
   const side = activeSetup()?.side, later = side?.order > 0;
   const summary = { ...state.summary, holes: found.holes.filter(h => !(later && side.opposite && h.through)) };
-  const plan = autoPlan({ summary, chain: found.chain, tools, limits: state.machine.limits, quality, deburr, habits: (type, tool) => state.settings.learnOn === false ? {} : cleanParams(type, learn.habitsFor(state.learn, type, tool, state.material)) });
+  const plan = autoPlan({ summary, chain: found.chain, tools, limits: state.machine.limits, quality, deburr, tabs: later ? null : tabs, margins: stockMargins(), habits: (type, tool) => state.settings.learnOn === false ? {} : cleanParams(type, learn.habitsFor(state.learn, type, tool, state.material)) });
   if (later) { // the outside is done: stop at the lowest floor only this side reaches
     if (side.floor === null) plan.operations = plan.operations.filter(o => ['drill', 'bore', 'circular', 'thread', 'chamfer2d'].includes(o.type));
     else for (const o of plan.operations) if (['adaptive', 'contour', 'scallop', 'flat'].includes(o.type)) o.params.bottom = Math.max(side.floor, Number(o.params.bottom ?? -Infinity));
@@ -2749,7 +2819,7 @@ async function checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cac
       const tool = toolById(o.toolId);
       if (!OPS[o.type].tools.includes(tool?.type)) throw new Error(`The AI picked a tool that doesn’t suit ${o.name}`);
       // a different tool needs its own feeds: never run a small cutter at the speeds of the big one it replaces
-      if (toolBefore.has(o.id) && toolBefore.get(o.id) !== o.toolId && !actions.some(a => a.id === o.id && a.feeds?.feed)) { o.feeds = { ...feedsFor(o.type, tool), coolant: o.feeds?.coolant || 'off' }; o.feedsAuto = true; }
+      if (toolBefore.has(o.id) && toolBefore.get(o.id) !== o.toolId && !actions.some(a => a.id === o.id && a.feeds?.feed)) { o.feeds = autoFeeds(o, tool); o.feedsAuto = true; }
     }
     if (job() === was) return { changed: false, reply, done: [] };
     if (state.settings.smartOrder !== false) { try { state.orderReasons = applySmartOrder(); } catch (e) { console.warn('smart order failed', e); } }
@@ -2795,7 +2865,7 @@ function ownToolsFor(list) {
   for (const t of Array.isArray(list) ? list : []) { const own = t && state.tools.find(x => canReplace(x, t)); if (own) map[t.id] = own.id; }
   return map;
 }
-function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools = false } = {}) {
+function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools = false, tabs = null, quality = '' } = {}) {
   state.lastPlan = plan;
   const idMap = newTools ? addToolsFrom(plan.newTools) : ownToolsFor(plan.newTools);
   plan.skipped = [];
@@ -2813,8 +2883,17 @@ function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools =
       plan.skipped.push(`“${cleanName(o.name) || OPS[o.type].name}” was left out: it needs a cutter that is not in your library${want ? ` (${cleanName(want.name) || `${Number(want.diameter)} mm ${want.type}`}${Number(want.stickout) ? `, sticking out ${Number(want.stickout)} mm` : ''})` : ''}.`);
       continue;
     }
-    const op = addOp(o.type, { name: o.name, toolId, params: cleanParams(o.type, o.params), feeds: o.feeds, reason: o.reason, noSelect: true, noGenerate: true });
+    const op = addOp(o.type, { name: o.name, toolId, params: { ...(o.type === 'contour2d' ? { wallFinish: wallFinishFor(quality) } : {}), ...cleanParams(o.type, o.params) }, feeds: { ...o.feeds, coolant: undefined }, reason: o.reason, noSelect: true, noGenerate: true });
     if (op) added.push(op);
+  }
+  // tabs are the user's choice, not the plan's: on every cut that frees the part, or nowhere
+  if (tabs) {
+    const low = (state.part?.bounds.zmin ?? 0) + tabs.height - 0.01, outline = added.filter(o => o.type === 'contour2d' && o.params.side !== 'all edges' && Number(o.params.bottom ?? -Infinity) < low);
+    for (const o of added) if (o.type === 'contour2d') {
+      if (!tabs.on || !outline.includes(o)) o.params.tabs = false;
+      else Object.assign(o.params, { tabs: true, tabCount: tabs.count, tabMode: 'auto (avoids clamps)', tabPoints: [], tabWidth: tabs.width, tabHeight: o.params.tabs && Number(o.params.tabHeight) > 0 ? Math.min(tabs.height, Number(o.params.tabHeight)) : tabs.height });
+    }
+    if (tabs.on && !outline.length && !(plan.warnings || []).some(w => /\btabs?\b/i.test(w))) plan.skipped.push('No tabs: nothing in this plan cuts the part free with a 2D contour, so hold the part itself.');
   }
   // safety net: roughing that leaves radial stock must be followed by a wall finisher
   const ROUGH = new Set(['adaptive', 'adaptive2d', 'pocket', 'pocket2d']);
@@ -3006,7 +3085,7 @@ async function applyTemplate(tpl, mode = 'append') {
       toolId = t.id;
     }
     const { params, reset } = resetPartParams(o.type, o.params, OPS, opDefaults);
-    const op = addOp(o.type, { name: o.name, toolId, params: cleanParams(o.type, params), feeds: o.feedsAuto ? undefined : o.feeds, reason: o.reason, noSelect: true, noGenerate: true });
+    const op = addOp(o.type, { name: o.name, toolId, params: cleanParams(o.type, params), feeds: o.feedsAuto ? undefined : { ...o.feeds, coolant: o.feeds?.coolant === 'off' ? undefined : o.feeds?.coolant }, reason: o.reason, noSelect: true, noGenerate: true });
     if (!op) continue;
     added.push(op);
     if (reset.length) resets.push(`${op.name} ${reset.join(' & ')}`);
@@ -3079,7 +3158,7 @@ $('#chatForm').onsubmit = e => { e.preventDefault(); const t = $('#chatText').va
 $('#chatText').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#chatForm').requestSubmit(); } };
 function chatContext() {
   return {
-    material: state.material, machine: { name: state.machine.name, limits: state.machine.limits }, stock: stockBox(), partSummary: state.summary,
+    material: state.material, machine: { name: state.machine.name, limits: state.machine.limits, coolant: state.machine.coolant, tabSize: tabSize() }, setupCoolant: activeSetup()?.coolant || 'machine', stock: stockBox(), partSummary: state.summary,
     tools: state.tools.filter(t => !planTools || planTools.has(t.id)).map(t => ({ id: t.id, number: t.number, type: t.type, diameter: t.diameter, flutes: t.flutes, fluteLength: t.fluteLength, stickout: holderGeom(t).stickout, cornerRadius: t.cornerRadius, angle: t.angle, name: t.name })),
     operations: state.ops.map(o => ({ id: o.id, type: o.type, name: o.name, toolId: o.toolId, params: o.params, feeds: o.feeds, status: o.status, warnings: o.warnings, estSeconds: o.stats?.seconds })),
     selectedOperation: opById(state.selected)?.id || null,
@@ -3171,7 +3250,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
       else if (a.action === 'update') {
         const op = opById(a.id); if (!op) { problems.push(`There is no operation with id “${cleanName(a.id, 40)}”`); continue; }
         if (isRawCode(op.type, op.params, a.params)) { done.push(`left ${op.name} alone (only you can edit G-code)`); problems.push(`“${op.name}” is G-code, which only you can edit`); continue; }
-        const got = checkParams(OPS[op.type], a.params, op.params), fd = checkFeeds(a.feeds);
+        const got = checkParams(OPS[op.type], a.params, op.params), fd = checkFeeds(a.feeds); if (!chat) delete fd.feeds.coolant; // only the user decides on coolant
         problems.push(...[...got.problems, ...fd.problems].map(p => `“${op.name}”: ${p}`));
         if (a.name) op.name = cleanName(a.name) || op.name;
         if (a.toolId) {
@@ -3179,10 +3258,10 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
           if (t && planTools?.strict && !planTools.has(t.id)) problems.push(`“${op.name}”: ${toolLabel(t)} was not picked for this job`);
           else if (!t) problems.push(`“${op.name}”: there is no tool “${cleanName(a.toolId, 40)}” in the library`);
           else if (chat && !OPS[op.type].tools.includes(t.type)) problems.push(`“${op.name}”: ${toolLabel(t)} does not suit this operation, which needs: ${OPS[op.type].tools.join(' or ')}`);
-          else if (t.id !== op.toolId) { op.toolId = t.id; if (chat && !Object.keys(fd.feeds).length) { op.feeds = { ...feedsFor(op.type, t), coolant: op.feeds?.coolant || 'off' }; op.feedsAuto = true; } } // (another cutter needs its own feeds)
+          else if (t.id !== op.toolId) { op.toolId = t.id; if (chat && !Object.keys(fd.feeds).length) { op.feeds = autoFeeds(op, t); op.feedsAuto = true; } } // (another cutter needs its own feeds)
         }
         op.params = { ...op.params, ...got.params };
-        if (Object.keys(fd.feeds).length) { op.feeds = { ...op.feeds, ...fd.feeds }; if (['rpm', 'feed', 'plunge', 'ramp'].some(k => k in fd.feeds)) op.feedsAuto = false; } // asked for: not worked out again
+        if (Object.keys(fd.feeds).length) { op.feeds = { ...op.feeds, ...fd.feeds }; if (fd.feeds.coolant) op.coolantOwn = true; if (['rpm', 'feed', 'plunge', 'ramp'].some(k => k in fd.feeds)) op.feedsAuto = false; } // asked for: not worked out again
         if (chat && typeof a.visible === 'boolean') { op.visible = a.visible; viewer.setToolpathVisible(op.id, op.visible); }
         touched.add(op); done.push(`updated ${op.name}`);
       } else if (a.action === 'add' && a.op && Object.hasOwn(OPS, a.op.type)) {
@@ -3191,7 +3270,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
         if (planTools?.strict && a.op.toolId && OPS[a.op.type].tools.length && !planTools.has(tid(a.op.toolId))) { done.push(`left out ${cleanName(a.op.name) || OPS[a.op.type].name} (its tool was not picked for this job)`); continue; }
         if (isRawCode(a.op.type, a.op.params)) { problems.push('The AI can’t write G-code into a program'); continue; } // the AI never writes raw G-code into a program
         if (chat && a.op.toolId && OPS[a.op.type].tools.length && !OPS[a.op.type].tools.includes(toolById(tid(a.op.toolId))?.type)) { problems.push(`“${cleanName(a.op.name) || OPS[a.op.type].name}” was not added: ${toolLabel(toolById(tid(a.op.toolId)))} does not suit it, it needs: ${OPS[a.op.type].tools.join(' or ')}`); continue; }
-        const got = checkParams(OPS[a.op.type], a.op.params, opDefaults(a.op.type)), fd = checkFeeds(a.op.feeds);
+        const got = checkParams(OPS[a.op.type], a.op.params, opDefaults(a.op.type)), fd = checkFeeds(a.op.feeds); if (!chat) delete fd.feeds.coolant;
         problems.push(...[...got.problems, ...fd.problems].map(p => `“${cleanName(a.op.name) || OPS[a.op.type].name}”: ${p}`));
         const op = addOp(a.op.type, { ...a.op, toolId: tid(a.op.toolId), params: got.params, feeds: fd.feeds, after: a.after, noSelect: true, noGenerate: true });
         if (op) { touched.add(op); done.push(`added ${op.name}`); }
@@ -3211,6 +3290,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
       } else if (a.action === 'setup' && chat) {
         const r = checkSetup(a, { stock: state.stock, material: state.material, materials: Object.keys(MATERIALS), origins: Object.keys(ZERO_SPOTS) });
         problems.push(...r.problems);
+        if (r.coolant) { const was = coolantOf(); setCoolant(r.coolant); if (was !== coolantOf()) other.push(`Coolant ${was} → ${coolantOf()} for every operation${state.ops.some(o => o.coolantOwn) ? ' without its own' : ''}`); done.push('updated the coolant'); }
         if (r.changes.length) { Object.assign(state.stock, r.stock); state.material = r.material; other.push(...r.changes); done.push('updated the setup'); setup = true; }
       } else problems.push(`The app can’t do “${cleanName(a.action || 'an action without a name', 40)}”${a.action === 'add' ? ` (unknown operation type “${cleanName(a.op?.type, 40)}”)` : ''}`);
     } catch (e) { console.warn('action failed', a, e); problems.push(`“${cleanName(a?.action, 40)}” failed: ${e.message}`); }
@@ -3223,6 +3303,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
 
 // ------------------------------------------------------------------ post processor
 function openPostDialog() {
+  syncCoolant();
   learnFromEdits(); // these are the settings you are going to cut with
   const ready = state.ops.filter(o => o.visible !== false);
   if (!ready.length && !(state.setups.length > 1 && state.setups.some(x => x.id !== state.activeSetup && (x.liveOps || x.ops || []).length))) return toast('No operations to post', 'warn');
@@ -3632,7 +3713,7 @@ async function createProjectFromGeometry(name, geometry, { ops = [], stock = nul
 }
 function opInit(type, toolId, params = {}, name) {
   const tool = toolById(toolId);
-  return { type, name: name || OPS[type].name, toolId, params: { ...opDefaults(type), ...params }, feeds: feedsFor(type, tool) };
+  return { type, name: name || OPS[type].name, toolId, params: { ...opDefaults(type), ...params }, feeds: feedsFor(type, tool), coolantOwn: false };
 }
 function ensureTool(spec) {
   const found = state.tools.find(t => t.type === spec.type && Math.abs(t.diameter - spec.diameter) < 1e-3 && (spec.angle == null || t.angle === spec.angle));
@@ -4508,7 +4589,7 @@ function openRateCut(op) {
     state.cutLog[key] = l; persistSoon();
     closeModal();
     const same = state.ops.filter(o => { const t = toolById(o.toolId); return t && cutKey(t) === key; });
-    for (const o of same) o.feeds = { ...feedsFor(o.type, toolById(o.toolId)), coolant: o.feeds?.coolant || 'off' };
+    for (const o of same) o.feeds = autoFeeds(o, toolById(o.toolId));
     renderProps();
     toast(b.dataset.r === 'great' ? 'Noted — keeping these settings' : `Adjusted feeds for ${same.length} operation(s) using this bit`, 'ok');
     if (b.dataset.r !== 'great' && same.length) for (const o of same) invalidate(o);
@@ -4869,7 +4950,7 @@ function gpuReplay() {
 
 // ---- Strategy Lab: generate and simulate each candidate off screen, then let the user pick one.
 // Trials run on copies of the operations and tools: nothing is saved, posted or added to undo until one is chosen.
-async function compareStrategies(candidates, panel, { mode = 'replace', deburr = false, repair = false } = {}) {
+async function compareStrategies(candidates, panel, { mode = 'replace', deburr = false, repair = false, tabs = null, quality = '' } = {}) {
   if (planInProgress || !state.part || state.ops.some(o => o.status === 'running')) {
     panel.close(); return toast('Load a part and wait for the toolpaths to finish generating', 'warn');
   }
@@ -4891,7 +4972,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
         const fresh = source.ops.map(o => ({ ...serializeOp(o), status: 'pending', moves: null, warnings: [] }));
         swap({ ...source, ops: structuredClone(fresh), tools: structuredClone(source.tools) });
         let summary = candidate.summary || '', notes = '';
-        if (candidate.plan) ({ summary, notes } = applyTrialPlan(candidate.plan, mode, deburr));
+        if (candidate.plan) ({ summary, notes } = applyTrialPlan(candidate.plan, mode, deburr, { tabs, quality: name === 'Surface finish' && !/roughing only/i.test(quality) ? name : quality }));
         else if (candidate.order) summary = applyTrialTweak(candidate);
         else if (candidate.fix) {
           const last = rows.at(-1);
@@ -4943,10 +5024,10 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
   if (chosen) markPlanned();
   if (chosen) { toast(chosen.block ? `${chosen.name} applied. Still to fix: ${chosen.block}` : `${chosen.name} applied. Check what each operation covers before posting.`, chosen.block ? 'warn' : 'ok'); reviewJob(); autoResult(); }
 }
-function applyTrialPlan(plan, mode, deburr) {
+function applyTrialPlan(plan, mode, deburr, more = {}) {
   validTrial(plan, OPS, state.tools);
   if (!plan.operations.some(o => deburr || o.type !== 'chamfer2d')) throw new Error('No usable operations in this option');
-  applyPlanOps(plan, mode, { deburr });
+  applyPlanOps(plan, mode, { deburr, ...more });
   return { summary: String(plan.summary || ''), notes: String(plan.setupNotes || '') };
 }
 // Local Optimize options: smart order, plus one change each (hole routes, pass angle, linking).
@@ -4985,7 +5066,7 @@ async function applyTrialRepair(report, panel) {
     if (a.toolId && !OPS[op.type].tools.includes(toolById(a.toolId)?.type)) throw new Error('The AI picked a tool that doesn’t suit this operation');
     if (a.toolId) op.toolId = a.toolId;
     if (a.params) Object.assign(op.params, cleanParams(op.type, a.params));
-    if (a.feeds) { Object.assign(op.feeds, cleanFeeds(a.feeds)); op.feedsAuto = false; }
+    if (a.feeds) { Object.assign(op.feeds, cleanFeeds(a.feeds), { coolant: op.feeds.coolant }); op.feedsAuto = false; }
   }
   return r.json.reply || `Changed ${op.name}`;
 }
@@ -5034,7 +5115,6 @@ function addDefaultTools(filter) {
   }
   persistSoon();
 }
-if (!state.tools.some(t => t.type === 'tap')) addDefaultTools(t => t.type === 'tap');
 if (!state.settings.threadMillsAdded) { // once (v2.6): small single-tooth thread mills
   state.settings.threadMillsAdded = true;
   addDefaultTools(t => t.type === 'thread' && !t.pitch && !state.tools.some(x => x.type === 'thread' && Math.abs(x.diameter - t.diameter) < 0.01));

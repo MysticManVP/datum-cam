@@ -20,11 +20,19 @@ function cleanValue(v, key) {
   return null;
 }
 
+export const COOLANTS = ['off', 'air', 'mist', 'flood'];
+export const TAB_SIZE = { width: 6, height: 2 };
+// What the user prefers on this machine: coolant, and the size of holding tabs
+export function cleanMachinePrefs(m) {
+  const size = (v, def, max) => { const n = finite(v, def); return n > 0 ? Math.min(max, n) : def; };
+  return { coolant: oneOf(m?.coolant, COOLANTS, 'off'), tabs: { width: size(m?.tabs?.width, TAB_SIZE.width, 100), height: size(m?.tabs?.height, TAB_SIZE.height, 50) } };
+}
+
 const FEED_KEYS = ['rpm', 'feed', 'plunge', 'ramp'];
 export function cleanFeeds(f) {
   const o = {};
   for (const k of FEED_KEYS) if (f && Object.hasOwn(f, k)) { const v = finite(f[k], null); if (v !== null && v >= 0) o[k] = v; }
-  if (f && ['off', 'air', 'mist', 'flood'].includes(f.coolant)) o.coolant = f.coolant;
+  if (f && COOLANTS.includes(f.coolant)) o.coolant = f.coolant;
   if (f && typeof f.confidence === 'string') o.confidence = cleanName(f.confidence, 120);
   return o;
 }
@@ -34,9 +42,12 @@ export function cleanOp(op, ops, newId) {
   if (!op || typeof op !== 'object' || !Object.hasOwn(ops, op.type)) return null;
   const allowed = new Set(ops[op.type].params.map(p => p.key)), params = {};
   for (const [k, v] of Object.entries(op.params || {})) if (allowed.has(k)) params[k] = cleanValue(v, k);
+  if (op.type === 'contour2d' && !('wallFinish' in params)) params.wallFinish = 'off'; // saved before this setting existed: keep its toolpath
   return {
     id: safeId(op.id) || newId(), type: op.type, name: cleanName(op.name) || ops[op.type].name,
     toolId: safeId(op.toolId), params, feeds: cleanFeeds(op.feeds), feedsAuto: op.feedsAuto !== false,
+    // coolant of its own: said so, or set before the job had a coolant setting
+    coolantOwn: op.coolantOwn === undefined ? !!op.feeds?.coolant && op.feeds.coolant !== 'off' && COOLANTS.includes(op.feeds.coolant) : op.coolantOwn === true,
     visible: op.visible !== false, reason: cleanName(op.reason, 600),
   };
 }
@@ -72,7 +83,7 @@ export function cleanProject(p, { ops, newId, defaultStock, origins }) {
     id: safeId(su?.id) || newId(), name: cleanName(su?.name, 60) || 'Setup', workOffset: oneOf(su?.workOffset, WORK_OFFSETS, 'G54'),
     flipped: !!su?.flipped, rotation: nums(su?.rotation, 3, [0, 0, 0]), stock: cleanStock(su?.stock, defaultStock, origins),
     fixtures: cleanFixtures(su?.fixtures), placement: Array.isArray(su?.placement) ? nums(su.placement, 2, [0, 0]) : null,
-    selected: safeId(su?.selected) || 'setup', side: cleanSide(su?.side), ops: opList(su?.ops),
+    selected: safeId(su?.selected) || 'setup', side: cleanSide(su?.side), coolant: oneOf(su?.coolant, COOLANTS, null), ops: opList(su?.ops),
   }));
   return out;
 }

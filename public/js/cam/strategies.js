@@ -108,6 +108,10 @@ export function resolveParams(type, p, tool, m) {
   q._maxDOC = Math.min(maxDOC, tool.fluteLength > 0 ? tool.fluteLength - 0.5 : Infinity);
   q._minRPM = Number(m.minRPM) > 0 ? Number(m.minRPM) : 0;
   q._maxTapFeed = Math.min(Number(m.maxFeedZ) > 0 ? Number(m.maxFeedZ) : Infinity, Number(m.maxFeedXY) > 0 ? Number(m.maxFeedXY) : Infinity);
+  if (type === 'contour2d') { // (not set = off: jobs from before this setting keep their toolpaths)
+    q.wallFinish = /^at every/i.test(p.wallFinish || '') ? 'every' : /^once/i.test(p.wallFinish || '') ? 'once' : 'off';
+    const fl = num(p.finishLeave); q.finishLeave = fl > 0 ? Math.min(fl, D / 2) : Math.max(0.1, Math.min(0.3, D * 0.05));
+  }
   q.springPasses = Math.max(0, Math.round(num(p.springPasses) ?? ({ contour2d: 1, contour: 1, bore: 1, pocket2d: 1 }[type] ?? 0)));
   q.stepUps = ['adaptive', 'adaptive2d'].includes(type) ? Math.max(0, Math.round(num(p.stepUps) ?? (q.stepdown > 1.5 ? 2 : 0))) : 0;
   q.stayDown = num(p.stayDown) ?? q.stepover * 2.2;
@@ -648,17 +652,22 @@ function face(ctx) {
 
 // A part that was meant to be held by tabs must never lose them quietly: wrong positions fall back to automatic ones.
 function contour2d(ctx) {
-  const out = contour2dRun(ctx), q = ctx.q;
+  let out = contour2dRun(ctx); const q = ctx.q;
   if (!q.tabs || !out.passes.length) return out;
-  const picked = q.tabMode === 'picked' && (q.tabPoints || []).length;
-  if (picked && !ctx.tabs?.length && Number(q.tabHeight) > 0 && out.passes.some(p => p.pts[0][2] < (q.bottom ?? ctx.part.zmin) + Number(q.tabHeight) - 1e-6)) {
+  const n = q.tabMode === 'picked' && tabPointsOf(q).length;
+  if (n && ctx.tabInfo && !ctx.tabInfo.near) {
     ctx.warn.push('None of the picked tab positions is on the outline, so the tabs were placed automatically. Check where they are.');
-    ctx.q = { ...q, tabMode: 'auto (avoids clamps)' };
-    return contour2dRun(ctx);
+    ctx.q = { ...q, tabMode: 'auto (avoids clamps)' }; ctx.tabs = ctx.tabInfo = null;
+    out = contour2dRun(ctx);
   }
-  const want = picked || Number(q.tabCount) || 4, got = ctx.tabs?.length || 0;
-  if (!got) ctx.warn.push('No tabs were left: this cut does not go below the top of the tabs. Check the bottom and tab heights.');
-  else if (got < want) ctx.warn.push(`Only ${got} of ${want} tabs were left on the outline. Check their positions.`);
+  const info = ctx.tabInfo, got = ctx.tabs?.length || 0;
+  if (!info) { ctx.warn.push('No tabs were left: this cut does not go below the top of the tabs. Check the bottom and tab heights.'); return out; }
+  if (!got) ctx.warn.push(`No tabs were left: there is no stock next to this cut for them to hold on to, so the part comes loose. Hold it another way, or use stock that is at least ${+info.need.toFixed(1)} mm bigger than the part on two sides.`);
+  else {
+    if (info.outer < info.want) ctx.warn.push(`Only ${info.outer} of ${info.want} tabs were left on the outline: the rest had no stock or no room.`);
+    if (info.moved) ctx.warn.push(`${info.moved} picked tab position${info.moved > 1 ? 's' : ''} had no stock to hold on to, so ${info.moved > 1 ? 'they were' : 'it was'} moved. Check the tabs.`);
+    if (info.thin) ctx.warn.push('The tabs hold on to less than 3 mm of stock, which can bend. Wider stock is safer.');
+  }
   return out;
 }
 
@@ -668,43 +677,93 @@ function contour2dRun(ctx) {
   return contour2dGrid(ctx);
 }
 
+// How far from the finished wall each round of a depth stays: [.., 0], the wall itself last. With "finish the wall" there is
+// a round in front that leaves a little material (finishLeave) for the last one to take off.
+function wallRounds(ctx) {
+  const { q } = ctx, n = Math.max(1, Math.round(Number(q.finishPasses) || 1)), own = q.wallFinish !== 'off' && !(q.radialLeave > 0.001);
+  const out = []; for (let i = n - 1; i >= 0; i--) out.push(i * q.stepover + (own ? q.finishLeave : 0));
+  if (own) out.push(0);
+  return { rounds: out, own };
+}
+// Height of the stock at a point just before this operation (without a map of it: the full block)
+function stockAt(ctx, x, y) {
+  const g = ctx.left, s = ctx.stock;
+  if (!g) return x >= s.xmin && x <= s.xmax && y >= s.ymin && y <= s.ymax ? s.zmax : NEG;
+  const i = Math.round((x - g.x0) / g.res), j = Math.round((y - g.y0) / g.res);
+  return i < 0 || j < 0 || i >= g.nx || j >= g.ny ? NEG : g.data[j * g.nx + i];
+}
+// A closed loop measured along its length, with the direction that points away from the part.
+function measured(ctx, pts, step, bottom) {
+  const loop = densify(pts, step, true), n = loop.length, arc = [0];
+  for (let i = 1; i < n; i++) arc.push(arc[i - 1] + Math.hypot(loop[i][0] - loop[i - 1][0], loop[i][1] - loop[i - 1][1]));
+  const L = arc[n - 1] + Math.hypot(loop[0][0] - loop[n - 1][0], loop[0][1] - loop[n - 1][1]);
+  const index = s => { const t = ((s % L) + L) % L; let lo = 0, hi = n - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (arc[m] <= t) lo = m; else hi = m - 1; } return lo; };
+  const left = s => { const a = loop[index(s - 0.5)], b = loop[index(s + 0.5)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / l, (b[0] - a[0]) / l]; };
+  // the part is on the side where it stands higher; climb milling keeps it on the right
+  let vote = 0; const wall = ctx.tool.diameter / 2 + (ctx.q.radialLeave || 0) + 0.4;
+  if (ctx.H) for (let k = 0; k < 24; k++) { const s = L * (k + 0.5) / 24, p = loop[index(s)], m = left(s), is = d => sample(ctx.H, p[0] + m[0] * d, p[1] + m[1] * d) > bottom + 0.05 ? 1 : 0; vote += is(-wall) - is(wall); }
+  const side = vote ? Math.sign(vote) : ctx.q.direction === 'conventional' ? -1 : 1;
+  let area = 0; for (let i = 0; i < n; i++) { const a = loop[i], b = loop[(i + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
+  return { loop, L, at: s => loop[index(s)], away: s => { const m = left(s); return [m[0] * side, m[1] * side]; }, outer: area * side < 0 };
+}
+// Has an earlier operation already left no more than a thin layer on this wall? Then rough and finish would do the same work twice.
+function thinAlready(ctx, loops, z, bottom) {
+  if (!ctx.left || !loops.length) return false;
+  const R = ctx.tool.diameter / 2, from = ctx.q.finishLeave + 0.35 + ctx.left.res; let n = 0, thick = 0;
+  for (const lp of loops) {
+    const m = measured(ctx, lp, 1, bottom), step = Math.max(2, m.L / 200);
+    for (let s = 0; s < m.L; s += step) { n++; const p = m.at(s), a = m.away(s); for (let d = from; d < 2 * R; d += 0.5) if (stockAt(ctx, p[0] + a[0] * (d - R), p[1] + a[1] * (d - R)) > z + 0.2) { thick++; break; } }
+  }
+  return n > 0 && thick / n < 0.02;
+}
+// All passes of one stretch of wall, top to bottom. loopsByOff: the loops of each round, the finished wall last.
+function wallPasses(ctx, loopsByOff, levels, top, { climb, step, bottom, last = true, own }) {
+  const { q, tool } = ctx, R = tool.diameter / 2, end = loopsByOff.length - 1, passes = [], low = levels[levels.length - 1];
+  let once = own && q.wallFinish === 'once';
+  if (own && thinAlready(ctx, loopsByOff[end], low, bottom)) { loopsByOff = [...loopsByOff.slice(0, end - 1), loopsByOff[end]]; once = false; }
+  if (once && top - low > (Number(tool.fluteLength) || 0) + 1e-6) {
+    once = false; const w = `The flutes (${+(Number(tool.fluteLength) || 0).toFixed(1)} mm) are too short to finish a ${+(top - low).toFixed(1)} mm wall in one pass, so it is finished at every depth.`;
+    if (!ctx.warn.includes(w)) ctx.warn.push(w);
+  }
+  const fin = loopsByOff.length - 1, tabTop = bottom + (Number(q.tabHeight) || 0), tabW = (Number(q.tabWidth) || 6) + 2 * R;
+  if (q.tabs && low < tabTop - 1e-6 && !ctx.tabInfo) placeTabs(ctx, loopsByOff[fin], bottom, tabTop, tabW, Math.max(0, wallRounds(ctx).rounds[0]));
+  let zPrev = top;
+  for (const [li, z] of levels.entries()) {
+    const atEnd = li === levels.length - 1;
+    for (const [oi, loops] of loopsByOff.entries()) {
+      if (once && oi === fin && !atEnd) continue;
+      for (const lp of loops) {
+        let pts = with3(lp, z);
+        if (q.tabs && z < tabTop) pts = raiseTabs(pts, ctx, tabW, tabTop, step, Math.max(0, wallRounds(ctx).rounds[0]) + 0.5);
+        const pass = { pts, closed: true, entry: 'ramp', zTop: once && oi === fin ? top : zPrev, wall: true, climb };
+        passes.push(last && atEnd && oi === fin ? springCopy(pass, q.springPasses) : pass);
+      }
+    }
+    zPrev = z;
+  }
+  return passes;
+}
+
 function contour2dExact(ctx) {
   const { tool, q, stock, part } = ctx;
   const R = tool.diameter / 2;
   const bottom = q.bottom ?? part.zmin, top = q.top ?? stock.zmax;
   const climb = q.direction !== 'conventional';
-  const nFin = Math.max(1, Math.round(Number(q.finishPasses) || 1));
-  const mkLoops = z => {
-    const out = [];
-    for (let i = nFin - 1; i >= 0; i--) out.push(exactLoops(ctx, z, R + q.radialLeave + i * q.stepover, q.side === 'outer only').map(l => orientExact(i === 0 ? cornerRelief(l.pts, q.cornerRelief, R + q.radialLeave) : l.pts, climb)));
-    return out;
-  };
-  if (/^(levels|every)/i.test(String(q.walls || '')) && ctx.H) return contour2dLevels(ctx, mkLoops, bottom, top, climb);
+  const { rounds, own } = wallRounds(ctx);
+  const mkLoops = z => rounds.map((extra, i) => exactLoops(ctx, z, R + q.radialLeave + extra, q.side === 'outer only').map(l => orientExact(i === rounds.length - 1 ? cornerRelief(l.pts, q.cornerRelief, R + q.radialLeave) : l.pts, climb)));
+  if (/^(levels|every)/i.test(String(q.walls || '')) && ctx.H) return contour2dLevels(ctx, mkLoops, bottom, top, climb, own);
   const loopsByOff = mkLoops(bottom + 1e-3);
   const onion = Math.max(0, Number(q.onionSkin) || 0);
   const levels = levelsFrom(top, bottom + q.axialLeave + onion, contourStep(ctx, loopsByOff[loopsByOff.length - 1], bottom));
   if (onion > 0 && q.finalThrough) levels.push(bottom + q.axialLeave);
-  const tabTop = bottom + (Number(q.tabHeight) || 0);
-  const tabW = (Number(q.tabWidth) || 6) + 2 * R;
-  const picked = q.tabMode === 'picked' ? tabPointsOf(q) : null;
-  const passes = [];
-  let zPrev = top;
-  for (const [li, z] of levels.entries()) {
-    for (const [oi, loops] of loopsByOff.entries()) for (const lp of loops) {
-      let pts = with3(lp, z);
-      if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, 0.1, picked, ctx, R);
-      const pass = { pts, closed: true, entry: 'ramp', zTop: zPrev, wall: true, climb };
-      passes.push(li === levels.length - 1 && oi === loopsByOff.length - 1 ? springCopy(pass, q.springPasses) : pass);
-    }
-    zPrev = z;
-  }
+  const passes = wallPasses(ctx, loopsByOff, levels, top, { climb, step: 0.1, bottom, own });
   return { passes, cl: null, stayDown: q.stayDown, ordered: 'as-is' };
 }
 
 // Walls = 'every level': the outline is profiled at every flat floor height (stepped parts), each wall segment down to
 // its own floor, so a boss on a plate gets a clean wall from its top to its base and the plate its own below.
 // Segments partition the depth, so nothing is cut twice; floors whose outline equals the next one down are merged.
-function contour2dLevels(ctx, mkLoops, bottom, top, climb) {
+function contour2dLevels(ctx, mkLoops, bottom, top, climb, own) {
   const { tool, q } = ctx;
   const R = tool.diameter / 2, al = q.axialLeave;
   const onion = Math.max(0, Number(q.onionSkin) || 0);
@@ -727,25 +786,12 @@ function contour2dLevels(ctx, mkLoops, bottom, top, climb) {
     segs.push({ zHi, zLo: isBottom ? bottom + al + onion : f + al, loops: lbo, sig, bottom: isBottom });
     zHi = f + al;
   }
-  const tabTop = bottom + (Number(q.tabHeight) || 0);
-  const tabW = (Number(q.tabWidth) || 6) + 2 * R;
-  const picked = q.tabMode === 'picked' ? tabPointsOf(q) : null;
   const passes = [];
   for (const seg of segs) {
     if (!(seg.zHi > seg.zLo + 1e-6)) continue;
-    const loopsByOff = seg.loops;
-    const levels = levelsFrom(seg.zHi, seg.zLo, contourStep(ctx, loopsByOff[loopsByOff.length - 1], seg.zLo));
+    const levels = levelsFrom(seg.zHi, seg.zLo, contourStep(ctx, seg.loops[seg.loops.length - 1], seg.zLo));
     if (seg.bottom && onion > 0 && q.finalThrough) levels.push(bottom + al);
-    let zPrev = seg.zHi;
-    for (const [li, z] of levels.entries()) {
-      for (const [oi, loops] of loopsByOff.entries()) for (const lp of loops) {
-        let pts = with3(lp, z);
-        if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, 0.1, picked, ctx, R);
-        const pass = { pts, closed: true, entry: 'ramp', zTop: zPrev, wall: true, climb };
-        passes.push(seg.bottom && li === levels.length - 1 && oi === loopsByOff.length - 1 ? springCopy(pass, q.springPasses) : pass);
-      }
-      zPrev = z;
-    }
+    passes.push(...wallPasses(ctx, seg.loops, levels, seg.zHi, { climb, step: 0.1, bottom, last: seg.bottom, own }));
   }
   return { passes, cl: null, stayDown: q.stayDown, ordered: 'as-is' };
 }
@@ -760,9 +806,7 @@ function contour2dGrid(ctx) {
   const D = distanceTo(mask, nx, ny, g.res);
   const fD = (x, y) => sampleArr(D, g, x, y);
   const climb = q.direction !== 'conventional';
-  const nFin = Math.max(1, Math.round(Number(q.finishPasses) || 1));
-  const offsets = [];
-  for (let i = nFin - 1; i >= 0; i--) offsets.push(R + q.radialLeave + g.res * 0.71 + i * q.stepover);
+  const { rounds, own } = wallRounds(ctx), offsets = rounds.map(extra => R + q.radialLeave + g.res * 0.71 + extra);
   const snapOff = o => R + q.radialLeave + (o - (R + q.radialLeave + g.res * 0.71)); // same offset without the grid pad
   const loopsByOff = offsets.map(o => isoLoops(D, g, o, g.res * 3).map(c => {
     const exact = trueCircle(c.pts, ctx, bottom, snapOff(o), q.tolerance);
@@ -772,20 +816,7 @@ function contour2dGrid(ctx) {
   const onion = Math.max(0, Number(q.onionSkin) || 0);
   const levels = levelsFrom(top, bottom + q.axialLeave + onion, contourStep(ctx, loopsByOff[loopsByOff.length - 1], bottom));
   if (onion > 0 && q.finalThrough) levels.push(bottom + q.axialLeave);
-  const tabTop = bottom + (Number(q.tabHeight) || 0);
-  const tabW = (Number(q.tabWidth) || 6) + 2 * R;
-  const picked = q.tabMode === 'picked' ? tabPointsOf(q) : null;
-  const passes = [];
-  let zPrev = top;
-  for (const [li, z] of levels.entries()) {
-    for (const [oi, loops] of loopsByOff.entries()) for (const lp of loops) {
-      let pts = with3(lp, z);
-      if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, g.res * 0.5, picked, ctx, R);
-      const pass = { pts, closed: true, entry: 'ramp', zTop: zPrev, wall: true, climb };
-      passes.push(li === levels.length - 1 && oi === loopsByOff.length - 1 ? springCopy(pass, q.springPasses) : pass);
-    }
-    zPrev = z;
-  }
+  const passes = wallPasses(ctx, loopsByOff, levels, top, { climb, step: g.res * 0.5, bottom, own });
   return { passes, cl: null, stayDown: q.stayDown, ordered: 'as-is' };
 }
 
@@ -873,33 +904,75 @@ function fillHoles(mask, nx, ny) {
 // (older projects and AI answers can hold {x, y} instead of [x, y])
 const tabPointsOf = q => (q.tabPoints || []).map(p => Array.isArray(p) ? [+p[0], +p[1]] : [+p?.x, +p?.y]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
 
-// ctx.tabs collects where tabs were really left, so the app can say so and nobody has to trust the setting.
-function applyTabs(pts, n, width, zTab, step, picked, ctx, R = 0) {
-  const fixtures = ctx.fixtures || [];
-  const loop = densify(pts, step, true);
-  const L = polyLength([...loop, loop[0]]);
-  const arc = [0];
-  for (let i = 1; i < loop.length; i++) arc.push(arc[i - 1] + Math.hypot(loop[i][0] - loop[i - 1][0], loop[i][1] - loop[i - 1][1]));
-  const at = s => loop[Math.max(0, arc.findIndex(a => a >= s % L))] || loop[0];
-  const inFixture = p => fixtures.some(f => p[0] > f.xmin - R - 3 && p[0] < f.xmax + R + 3 && p[1] > f.ymin - R - 3 && p[1] < f.ymax + R + 3);
-  let centers;
-  if (picked?.length) {
-    // tabs where the user clicked: nearest point on this outline
-    centers = picked.map(pp => { let bi = 0, bd = Infinity; loop.forEach((p, i) => { const d = Math.hypot(p[0] - pp[0], p[1] - pp[1]); if (d < bd) { bd = d; bi = i; } }); return bd < 15 ? arc[bi] : null; }).filter(c => c != null);
-  } else {
-    centers = Array.from({ length: n }, (_, i) => L * (i + 0.5) / n).map(c => {
-      // slide a tab along the outline until it is clear of clamps
-      for (let k = 0; k < 40; k++) { const t = c + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * width; if (!inFixture(at((t + L) % L))) return (t + L) % L; }
-      return c;
-    });
+// Tabs only where they hold: next to the cut there must be stock left, deep enough and as high as the tab, that no other
+// round of this cut takes away. They are spread over the stretches that qualify, the longest first, on straight wall where
+// possible. ctx.tabs collects where they are, so nobody has to trust the setting.
+const HOLD = 3, HOLD_MIN = 1; // mm of stock behind a tab
+function placeTabs(ctx, loops, bottom, zTab, width, extra) {
+  const { q, tool, stock } = ctx, R = tool.diameter / 2, picks = q.tabMode === 'picked' ? tabPointsOf(q) : [], n = Math.max(1, Math.round(Number(q.tabCount) || 4));
+  const cut = R + extra, need = zTab - Math.min(0.35, (zTab - bottom) / 2), half = (Number(q.tabWidth) || 6) / 2, clamps = ctx.fixtures || [];
+  const info = ctx.tabInfo = { want: 0, outer: 0, moved: 0, near: !picks.length, thin: false, need: 2 * R + extra + HOLD }, tabs = ctx.tabs = [];
+  if (!(zTab > stock.zmin)) return;
+  const shapes = loops.map(l => measured(ctx, l, 0.25, bottom)).filter(m => m.L > width * 1.5);
+  // points of every loop in a coarse grid, to ask quickly how near the cutter comes
+  const cell = Math.max(2, cut), near = new Map(), key = (x, y) => Math.floor(x / cell) + ',' + Math.floor(y / cell);
+  for (const m of shapes) for (let i = 0; i < m.loop.length; i += 2) { const p = m.loop[i], k = key(p[0], p[1]); if (!near.has(k)) near.set(k, []); near.get(k).push(p); }
+  const swept = (x, y) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const p of near.get(key(x + a * cell, y + b * cell)) || []) if (Math.hypot(p[0] - x, p[1] - y) < cut - 0.15) return true; return false; };
+  // mm of stock behind the cut here; it must also still stand in the way of the cutter, or there is nothing to leave
+  const behind = (m, s) => {
+    const p = m.at(s), a = m.away(s); let d = 0;
+    for (; d < cut + 0.2; d += 0.5) if (stockAt(ctx, p[0] + a[0] * d, p[1] + a[1] * d) < need) return 0;
+    for (d = cut + 0.2; d <= cut + 0.2 + HOLD; d += 0.4) { const x = p[0] + a[0] * d, y = p[1] + a[1] * d; if (stockAt(ctx, x, y) < need || swept(x, y)) break; }
+    return Math.min(HOLD, Math.max(0, d - cut - 0.2));
+  };
+  const clamped = p => clamps.some(f => p[0] > f.xmin - R - 3 && p[0] < f.xmax + R + 3 && p[1] > f.ymin - R - 3 && p[1] < f.ymax + R + 3);
+  for (const [mi, m] of shapes.entries()) {
+    const N = Math.max(12, Math.min(600, Math.round(m.L / 1))), ds = m.L / N;
+    const spots = Array.from({ length: N }, (_, i) => { const s = i * ds, u = m.away(s - width / 2), v = m.away(s + width / 2); return { i, s, p: m.at(s), hold: clamped(m.at(s)) ? 0 : Math.min(behind(m, s - half), behind(m, s), behind(m, s + half)), straight: u[0] * v[0] + u[1] * v[1] }; });
+    const good = spots.some(c => c.hold >= HOLD - 0.45) ? HOLD - 0.45 : HOLD_MIN, ok = spots.map(c => c.hold >= good), gap = (a, b) => { const d = Math.abs(a - b) % m.L; return Math.min(d, m.L - d); };
+    const chosen = [], free = c => ok[c.i] && chosen.every(o => gap(o.s, c.s) >= width * 1.2);
+    if (picks.length) {
+      const mine = picks.filter(pp => shapes.every((o, k) => k === mi || dist(o, pp) >= dist(m, pp)) && dist(m, pp) < 15); if (mine.length) info.near = true;
+      info.want += mine.length;
+      for (const pp of mine) { // the spot the user picked, or the nearest one that holds
+        const byD = spots.filter(free).sort((a, b) => Math.hypot(a.p[0] - pp[0], a.p[1] - pp[1]) - Math.hypot(b.p[0] - pp[0], b.p[1] - pp[1]))[0]; if (!byD) continue;
+        if (Math.hypot(byD.p[0] - pp[0], byD.p[1] - pp[1]) > dist(m, pp) + Math.max(3, 2 * ds)) info.moved++;
+        chosen.push(byD);
+      }
+    } else {
+      if (m.outer) info.want += n;
+      // stretches of wall that qualify, joined across the start of the loop
+      const runs = []; const first = ok.indexOf(false);
+      if (first < 0) runs.push({ from: 0, len: N, ring: true });
+      else for (let k = 0, run = null; k <= N; k++) { const i = (first + k) % N; if (k < N && ok[i]) { if (!run) runs.push(run = { from: i, len: 0 }); run.len++; } else run = null; }
+      for (const r of runs) { r.n = 0; r.max = Math.max(1, Math.floor(r.len * ds / (width * 1.3))); }
+      for (let k = 0; k < n; k++) { const r = runs.filter(x => x.n < x.max).sort((a, b) => b.len / (b.n + 1) - a.len / (a.n + 1))[0]; if (!r) break; r.n++; }
+      for (const r of runs) for (let k = 0; k < r.n; k++) {
+        const target = r.from + r.len * (k + 0.5) / r.n, reach = Math.floor(r.len / r.n / 2.5); let best = null, cost = Infinity;
+        for (let d = -reach; d <= reach; d++) {
+          const j = Math.round(target) + d; if (!r.ring && (j < r.from || j >= r.from + r.len)) continue;
+          const c = spots[((j % N) + N) % N]; if (!free(c)) continue;
+          const v = Math.abs(d) * ds + (c.straight > 0.995 ? 0 : 1000 * (1.01 - c.straight)); if (v < cost) { cost = v; best = c; }
+        }
+        if (best) chosen.push(best);
+      }
+    }
+    if (chosen.length && good === HOLD_MIN) info.thin = true;
+    if (m.outer || picks.length) info.outer += chosen.length;
+    for (const c of chosen) tabs.push([c.p[0], c.p[1]]);
   }
-  for (const c of centers) { const p = at(c), l = ctx.tabs || (ctx.tabs = []); if (!l.some(t => Math.hypot(t[0] - p[0], t[1] - p[1]) < width / 2)) l.push([p[0], p[1]]); }
-  let s = 0;
-  return loop.map((p, i) => {
-    if (i) s += Math.hypot(p[0] - loop[i - 1][0], p[1] - loop[i - 1][1]);
-    const inTab = centers.some(c => Math.abs(s - c) < width / 2);
-    return inTab ? [p[0], p[1], Math.max(p[2], zTab)] : p;
-  });
+}
+const dist = (m, p) => { let d = Infinity; for (const o of m.loop) d = Math.min(d, Math.hypot(o[0] - p[0], o[1] - p[1])); return d; };
+// Lifts a round of the cut over the tabs. Every round and depth uses the same spots, so the tabs line up.
+function raiseTabs(pts, ctx, width, zTab, step, reach) {
+  if (!ctx.tabs?.length) return pts;
+  const near = ctx.tabs.filter(t => pts.some((p, i) => { const q = pts[(i + 1) % pts.length], dx = q[0] - p[0], dy = q[1] - p[1], l = dx * dx + dy * dy, u = l ? Math.max(0, Math.min(1, ((t[0] - p[0]) * dx + (t[1] - p[1]) * dy) / l)) : 0; return Math.hypot(p[0] + dx * u - t[0], p[1] + dy * u - t[1]) < reach; }));
+  if (!near.length) return pts;
+  const loop = densify(pts, step, true), arc = [0];
+  for (let i = 1; i < loop.length; i++) arc.push(arc[i - 1] + Math.hypot(loop[i][0] - loop[i - 1][0], loop[i][1] - loop[i - 1][1]));
+  const L = arc[loop.length - 1] + Math.hypot(loop[0][0] - loop[loop.length - 1][0], loop[0][1] - loop[loop.length - 1][1]);
+  const centers = near.map(t => { let bi = 0, bd = Infinity; loop.forEach((p, i) => { const d = Math.hypot(p[0] - t[0], p[1] - t[1]); if (d < bd) { bd = d; bi = i; } }); return arc[bi]; });
+  return loop.map((p, i) => centers.some(c => { const d = Math.abs(arc[i] - c); return Math.min(d, L - d) < width / 2; }) ? [p[0], p[1], Math.max(p[2], zTab)] : p);
 }
 
 function pathPasses(ctx, zAt, multiLevelFrom) {
@@ -1085,6 +1158,8 @@ function drill(ctx) {
 
 function tap(ctx) {
   const { tool, q, stock } = ctx;
+  // any other cutter would be driven straight down into the hole
+  if (tool.type !== 'tap') throw new Error('Tapping needs a tap, and this operation has another cutter. Add your tap under Tools and pick it here, or use Thread mill.');
   // the feed must be exactly rpm × pitch: if even the slowest spindle speed needs a feed the machine can't
   // reach, the tap would lose sync with its thread and break
   const pitch = Number(tool.pitch) > 0 ? Number(tool.pitch) : 1;

@@ -274,6 +274,7 @@ table.grid tr.amber td { color: var(--yellow); }
 /* tools for the AI plan */
 .tool-pick { max-height: 230px; overflow: auto; border: 1px solid var(--line2); border-radius: var(--r-sm); padding: 4px 8px 8px; }
 .tool-pick.hidden { display: none; }
+.fields .tab-pick { display: flex; align-items: center; gap: 8px; } .fields .tab-pick input[type=checkbox] { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; } .fields .tab-pick input[type=number] { flex: 1; min-width: 0; text-align: right; } .fields .tab-pick span { color: var(--dim); font-size: 11px; }
 .fields .tool-pick label.chk { display: flex; justify-content: flex-start; align-items: center; } .fields .tool-pick input { flex: 0 0 auto; width: 15px; height: 15px; margin: 0; }
 .tool-pick .chk { padding: 4px 0; gap: 8px; color: var(--text); font-size: 12px; }
 .tool-pick .chk b { font-weight: 500; white-space: nowrap; } .tool-pick .chk span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }

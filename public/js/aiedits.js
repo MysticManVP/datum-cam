@@ -101,7 +101,8 @@ export function opChanges(def, a, b, tool = id => id) {
 const STOCK = { side: 'Stock side offset', top: 'Stock top offset', bottom: 'Stock bottom offset' };
 // Material and stock. Returns { stock, material, changes, problems }
 export function checkSetup(a, { stock, material, materials, origins }) {
-  const next = structuredClone(stock), changes = [], problems = []; let mat = material;
+  const next = structuredClone(stock), changes = [], problems = []; let mat = material, coolant;
+  if (a.coolant !== undefined) { const c = String(a.coolant).trim().toLowerCase(); if (['off', 'air', 'mist', 'flood', 'machine'].includes(c)) coolant = c; else problems.push(`Coolant must be off, air, mist, flood or machine, not ${show(a.coolant)}`); }
   if (a.material !== undefined) {
     const s = String(a.material).trim().toLowerCase(), hit = materials.find(m => m.toLowerCase() === s) || (l => l.length === 1 ? l[0] : null)(materials.filter(m => s && m.toLowerCase().includes(s)));
     if (!hit) problems.push(`Material must be one of: ${materials.join(', ')}. ${show(a.material)} is not`); else if (hit !== material) { mat = hit; changes.push(`Material ${material} → ${hit}`); }
@@ -115,7 +116,7 @@ export function checkSetup(a, { stock, material, materials, origins }) {
     else if (k === 'wcsOn') { if (['stock', 'part'].includes(v)) { if (v !== (next.wcsOn || 'stock')) changes.push(`Work origin is on the ${v}`); next.wcsOn = v; } else problems.push('wcsOn must be stock or part'); }
     else problems.push(`Stock has no setting called “${String(k).slice(0, 40)}”`);
   }
-  return { stock: next, material: mat, changes, problems };
+  return { stock: next, material: mat, changes, problems, ...(coolant ? { coolant } : {}) };
 }
 
 // Is this message asking for something to be changed (not just a question)? Only used to notice an answer that changed nothing.

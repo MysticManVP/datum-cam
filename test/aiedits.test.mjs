@@ -60,5 +60,5 @@ for (const tabPoints of [[{ x: 0, y: 44.5 }, { x: 60, y: 44.5 }], [[0, 44.5], [6
 { const r = cut({ bottom: 5, tabHeight: 0, springPasses: 0 }); assert.equal(r.tabs, 0); assert.match(r.warn[0], /No tabs were left/); }
 // --- moving a tool gives every place its number again
 { const { moveTool } = await import('../public/js/tools.js'), L = (...n) => n.map((number, i) => ({ id: 'abcd'[i], number })), out = l => l.map(t => t.id + t.number).join(' ');
-  assert.equal(out(moveTool(L(1, 2, 3, 4), 0, 2)), 'b1 c2 a3 d4'); assert.equal(out(moveTool(L(1, 2, 5, 13), 3, 0)), 'd1 a2 b5 c13', 'gaps stay'); assert.equal(out(moveTool(L(1, 1, 3), 2, 0)), 'c1 a2 b3', 'doubles are sorted out'); }
+  assert.equal(out(moveTool(L(1, 2, 3, 4), 0, 2)), 'b1 c2 a3 d4'); assert.equal(out(moveTool(L(1, 2, 5, 13), 3, 0)), 'd1 a2 b3 c4', 'no gaps are left'); assert.equal(out(moveTool(L(1, 1, 3), 2, 0)), 'c1 a2 b3', 'doubles are sorted out'); }
 console.log('assistant changes: all checks passed');

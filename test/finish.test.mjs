@@ -34,7 +34,7 @@ const tool = { type: 'flat', diameter: 6 };
 call({ cmd: 'setModel', tris: T, bounds: part });
 
 const gen = (type, params = {}) => {
-  const r = call({ cmd: 'generate', op: { type, params: { ...opDefaults(type), ...params } }, tool, machine, stock, fixtures: [] });
+  const r = call({ cmd: 'generate', op: { type, params: { ...opDefaults(type), wallFinish: 'off', ...params } }, tool, machine, stock, fixtures: [] });
   return r.moves;
 };
 const checksum = moves => { // order-sensitive hash of the packed moves, rounded to 1e-4 mm

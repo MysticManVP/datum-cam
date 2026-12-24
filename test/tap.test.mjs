@@ -24,9 +24,9 @@ assert.ok(OPS.tap && OPS.tap.group === 'Drilling' && OPS.tap.tools.join() === 't
 const defs = opDefaults('tap');
 assert.equal(defs.tapMode, 'Floating holder');
 assert.equal(defs.dwell, 0.3);
-const taps = DEFAULT_TOOLS.filter(t => t.type === 'tap');
-assert.deepEqual(taps.map(t => t.diameter), [3, 4, 5, 6, 8]);
-assert.deepEqual(taps.map(t => t.pitch), [0.5, 0.7, 0.8, 1, 1.25]);
+assert.ok(!DEFAULT_TOOLS.some(t => t.type === 'tap'), 'the app never adds taps by itself');
+assert.equal(new Set(DEFAULT_TOOLS.map(t => t.number)).size, DEFAULT_TOOLS.length, 'every starter tool has its own number');
+const taps = [[3, 0.5], [4, 0.7], [5, 0.8], [6, 1], [8, 1.25]].map(([diameter, pitch], i) => ({ number: i + 1, type: 'tap', diameter, pitch, flutes: 3, material: 'HSS', name: `M${diameter}×${pitch} tap` }));
 assert.ok(/1\.25/.test(toolLabel(taps[4])) && /tap/.test(toolLabel(taps[4])));
 
 const run = params => {
@@ -74,6 +74,8 @@ const al = calcFeeds('tap', taps[3], 'Aluminum 6061', {}), st = calcFeeds('tap',
 assert.ok(al.rpm > st.rpm, 'steel taps slower than aluminium');
 const clamped = calcFeeds('tap', taps[0], 'Aluminum 6061', { maxRPM: 300, minRPM: 100 });
 assert.ok(clamped.rpm <= 300 && clamped.rpm >= 100 && clamped.feed === Math.round(clamped.rpm * 0.5 * 100) / 100, 'rpm clamped, feed still rpm x pitch');
+// without a tap in the list the operation gets another cutter: it must stop, not push an end mill into the hole
+assert.throws(() => runStrategy('tap', { tool: DEFAULT_TOOLS[0], q: {}, stock, warn: [] }), /needs a tap/);
 // the manual op cuts nothing
 assert.deepEqual(runStrategy('manual', { q: {}, tool: undefined }).moves, []);
 console.log('tap.test.mjs: all checks passed');

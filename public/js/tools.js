@@ -5,6 +5,7 @@ export const TOOL_TYPES = {
   drill: 'Drill', spot: 'Spot drill', thread: 'Thread mill', face: 'Face mill', tap: 'Tap',
 };
 
+// No taps here: the app never adds a tap, only the user does.
 export const DEFAULT_TOOLS = [
   { id: 'T1', number: 1, type: 'flat', diameter: 6, flutes: 2, fluteLength: 18, shankDiameter: 6, material: 'carbide', name: '6 mm flat 2FL' },
   { id: 'T2', number: 2, type: 'flat', diameter: 3.175, flutes: 2, fluteLength: 12, shankDiameter: 3.175, material: 'carbide', name: '1/8" flat 2FL' },
@@ -15,15 +16,10 @@ export const DEFAULT_TOOLS = [
   { id: 'T7', number: 7, type: 'bull', diameter: 6, cornerRadius: 1, flutes: 3, fluteLength: 15, shankDiameter: 6, material: 'carbide', name: '6 mm bull R1 3FL' },
   { id: 'T8', number: 8, type: 'flat', diameter: 25, flutes: 2, fluteLength: 6, shankDiameter: 12.7, material: 'carbide', name: '25 mm surfacing bit' },
   { id: 'T9', number: 9, type: 'thread', diameter: 4.6, flutes: 3, fluteLength: 12, pitch: 1, shankDiameter: 6, material: 'carbide', name: 'M6 thread mill' },
-  { id: 'T10', number: 10, type: 'tap', diameter: 3, pitch: 0.5, flutes: 3, fluteLength: 7.5, shankDiameter: 3, material: 'HSS', name: 'M3×0.5 tap' },
-  { id: 'T11', number: 11, type: 'tap', diameter: 4, pitch: 0.7, flutes: 3, fluteLength: 10, shankDiameter: 4, material: 'HSS', name: 'M4×0.7 tap' },
-  { id: 'T12', number: 12, type: 'tap', diameter: 5, pitch: 0.8, flutes: 3, fluteLength: 12.5, shankDiameter: 5, material: 'HSS', name: 'M5×0.8 tap' },
-  { id: 'T13', number: 13, type: 'tap', diameter: 6, pitch: 1, flutes: 3, fluteLength: 15, shankDiameter: 6, material: 'HSS', name: 'M6×1.0 tap' },
-  { id: 'T14', number: 14, type: 'tap', diameter: 8, pitch: 1.25, flutes: 3, fluteLength: 20, shankDiameter: 6.3, material: 'HSS', name: 'M8×1.25 tap' },
   // single-tooth thread mills (one profile, any pitch): sized to fit inside the tap-drill hole
-  { id: 'T15', number: 15, type: 'thread', diameter: 2.4, flutes: 3, fluteLength: 8, shankDiameter: 3, material: 'carbide', name: 'Ø2.4 thread mill (M4)' },
-  { id: 'T16', number: 16, type: 'thread', diameter: 3.2, flutes: 3, fluteLength: 12, shankDiameter: 4, material: 'carbide', name: 'Ø3.2 thread mill (M5–M6)' },
-  { id: 'T17', number: 17, type: 'thread', diameter: 6, flutes: 4, fluteLength: 20, shankDiameter: 6, material: 'carbide', name: 'Ø6 thread mill (M8–M12)' },
+  { id: 'T15', number: 10, type: 'thread', diameter: 2.4, flutes: 3, fluteLength: 8, shankDiameter: 3, material: 'carbide', name: 'Ø2.4 thread mill (M4)' },
+  { id: 'T16', number: 11, type: 'thread', diameter: 3.2, flutes: 3, fluteLength: 12, shankDiameter: 4, material: 'carbide', name: 'Ø3.2 thread mill (M5–M6)' },
+  { id: 'T17', number: 12, type: 'thread', diameter: 6, flutes: 4, fluteLength: 20, shankDiameter: 6, material: 'carbide', name: 'Ø6 thread mill (M8–M12)' },
 ];
 
 // Holder / stickout geometry of a tool (all mm). stickout = holder face to tool tip; the shank runs from
@@ -170,12 +166,10 @@ export function clampFeeds(f, machine = {}) {
   return { feeds: out, warn };
 }
 
-// Moves a tool to another place in the library (sorted by number) and gives every place its number again, so the tools
-// between shift up or down. The numbers in use stay the same, gaps included; if two tools share one, it counts 1, 2, 3 …
-// Operations follow the tool's id, never its number.
+// Numbers the tools 1, 2, 3 … in the order they are listed. Operations follow the tool's id, never its number.
+export function renumber(tools) { tools.forEach((t, i) => { t.number = i + 1; }); return tools; }
+// Moves a tool to any other place in the library; every tool then gets the number of its place.
 export function moveTool(tools, from, to) {
-  const nums = tools.map(t => Number(t.number)).sort((a, b) => a - b), ok = nums.every((n, i) => Number.isInteger(n) && n > 0 && n !== nums[i - 1]);
   const list = tools.slice(); list.splice(to, 0, ...list.splice(from, 1));
-  list.forEach((t, i) => { t.number = ok ? nums[i] : i + 1; });
-  return list;
+  return renumber(list);
 }

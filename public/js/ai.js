@@ -79,7 +79,7 @@ The work envelope must lie inside the model bounding box and sit on/above the ta
 // The user's own cutters only, unless they asked for new ones.
 const OWN_TOOLS = 'These are the only cutters the user owns. Never invent, add or ask for another one, and never use an id that is not in the list. If something can\'t be machined with them, do what is possible, leave the rest out, and say which cutter would be needed.';
 
-export function planPrompt({ summary, material, machine, tools, quality, notes, stock, deburr, setup, newTools = false, draft = null, learned = '', findings = [], side = '', notPicked = 0 }) {
+export function planPrompt({ summary, material, machine, tools, quality, notes, stock, deburr, setup, newTools = false, draft = null, learned = '', findings = [], side = '', notPicked = 0, tabs = null }) {
   return `You are an expert CNC machinist and CAM programmer. Plan a complete 3-axis machining strategy for this part.
 Attached: rendered views of the part (grey) inside the stock (orange box). +X red, +Y green, +Z up. Units mm. WCS coordinates below are the internal frame: part bounding box starts at (0,0,0); stock box = ${JSON.stringify(stock)}.${setup ? ` This is setup "${setup.name}" (work offset ${setup.workOffset}${setup.flipped ? ', part flipped for the second side' : ''}); plan only the operations for this setup.` : ''}
 
@@ -90,7 +90,9 @@ MATERIAL: ${material}
 QUALITY GOAL: ${quality}
 DEBURR / CHAMFER EDGES REQUESTED: ${deburr ? 'true' : 'false'}
 USER NOTES: ${notes || '(none)'}
-${learned ? `\nWHAT THIS USER LIKES (learned from earlier jobs; follow it where it fits this part, but the notes above, safety and the machine limits come first):\n${learned}\n` : ''}${findings.length ? `\nMEASURED BEFORE PLANNING (what the user's cutters can and can't reach):\n${findings.map(f => `- ${f}`).join('\n')}\n` : ''}${side ? `\nTHIS SIDE: ${side}\n` : ''}${draft ? `\nDRAFT PLAN made by fixed rules. It is complete and runs, so start from it: keep what is good, and improve the choice of operations, tools, order and parameters where you can do better for this part. Do not drop something it machines without a reason.\n${JSON.stringify({ operations: draft.operations, warnings: draft.warnings })}\n` : ''}
+${tabs ? `HOLDING TABS (set by the user for this job; this goes before anything learned): ${tabs.on ? `yes, ${tabs.count} tab(s) of ${tabs.width} x ${tabs.height} mm. End with one contour2d "outer only" that cuts the part free with "tabs": true, and keep every operation before it at least ${tabs.height} mm above the bottom of the part outside its walls, or nothing is left for the tabs to hold on to. The app sets their number, size and place. If the stock is too narrow for tabs, say so in "warnings".` : 'no. Leave tabs off.'}
+COOLANT: set by the user, leave it out of "feeds". On contour2d leave out "wallFinish" too, unless the notes ask for it: the app sets it from the quality goal.
+` : ''}${learned ? `\nWHAT THIS USER LIKES (learned from earlier jobs; follow it where it fits this part, but the notes above, safety and the machine limits come first):\n${learned}\n` : ''}${findings.length ? `\nMEASURED BEFORE PLANNING (what the user's cutters can and can't reach):\n${findings.map(f => `- ${f}`).join('\n')}\n` : ''}${side ? `\nTHIS SIDE: ${side}\n` : ''}${draft ? `\nDRAFT PLAN made by fixed rules. It is complete and runs, so start from it: keep what is good, and improve the choice of operations, tools, order and parameters where you can do better for this part. Do not drop something it machines without a reason.\n${JSON.stringify({ operations: draft.operations, warnings: draft.warnings })}\n` : ''}
 MACHINE LIMITS (hard limits - never exceed): ${JSON.stringify(machine)}
 
 TOOL LIBRARY (${newTools ? 'use these ids; the user allows new cutters where the library has nothing suitable: propose them in "newTools" with id "N1", "N2"...' : `use these ids. ${OWN_TOOLS} Say it in "warnings"`}):
@@ -105,7 +107,7 @@ Finishing is mandatory: if any roughing operation leaves stock (radial or axial 
 ${STATUS_RULE}
 JSON format:
 {"summary": string (one plain sentence, at most 20 words), "setupNotes": string (at most 4 short sentences: holding, zeroing, and only warnings that matter for this job),
-${newTools ? ' "newTools": [ {"id":"N1","number":int,"type":..., "diameter":mm, "flutes":int, "fluteLength":mm, "stickout":mm, "cornerRadius"?:mm, "angle"?:deg, "name":string} ],\n' : ''} "operations": [ {"type": one of [${Object.keys(OPS).join(', ')}], "name": string, "toolId": string, "params": {...}, "feeds": {"rpm":int,"feed":mm/min,"plunge":mm/min,"ramp":mm/min,"coolant":"off"|"mist"|"flood"|"air"}, "reason": string } ],
+${newTools ? ' "newTools": [ {"id":"N1","number":int,"type":..., "diameter":mm, "flutes":int, "fluteLength":mm, "stickout":mm, "cornerRadius"?:mm, "angle"?:deg, "name":string} ],\n' : ''} "operations": [ {"type": one of [${Object.keys(OPS).join(', ')}], "name": string, "toolId": string, "params": {...}, "feeds": {"rpm":int,"feed":mm/min,"plunge":mm/min,"ramp":mm/min}, "reason": string } ],
  "warnings": [string],
  "remember": [string] (only lasting wishes about how this user likes to work that are clearly in USER NOTES and would hold for other parts too, each in a few words, e.g. "Never uses holding tabs". Nothing about this one part. Usually empty)}`;
 }
@@ -129,6 +131,7 @@ Rules for changes:
 - Use the exact setting names above and the operation ids from CURRENT SETUP. Read the current value first: if a setting already has the wanted value but the user says it isn't working, look for what overrides it.
 - For a number of tabs set "tabs": true and "tabCount", and leave the positions automatic unless the user names places.
 - When the user names a tool by number (T5, tool 5) they mean its "number". Actions use its "id", which can look like another number.
+- Coolant for the whole job is the "setup" action. Set "coolant" in an operation's feeds only when the user names that operation: it then keeps its own.
 - "Only N operations" means delete or merge until N are left. A total for the job counts every operation.
 - The app checks each action, lists the exact changes under your reply and tells you what failed. Keep the reply about why, and about anything you could NOT do.
 
@@ -142,7 +145,7 @@ JSON format:
    {"action":"add","op":{"type":...,"name":...,"toolId":...,"params":{...},"feeds":{...}},"after"?:opId},
    {"action":"delete","id":opId},
    {"action":"reorder","ids":[opId,...]},
-${newTools ? '   {"action":"addTool","tool":{"id":"N1","number":int,"type":...,"diameter":...,"flutes":...,"fluteLength":...,"name":...}},\n' : ''}   {"action":"setup","material"?:string,"stock"?:{"mode"?:"offset"|"fixed","side"?:mm,"top"?:mm,"bottom"?:mm,"fixed"?:[x,y,z] mm,"wcs"?:string,"wcsOn"?:"stock"|"part" (whose corner or centre wcs means)}},
+${newTools ? '   {"action":"addTool","tool":{"id":"N1","number":int,"type":...,"diameter":...,"flutes":...,"fluteLength":...,"name":...}},\n' : ''}   {"action":"setup","material"?:string,"stock"?:{"mode"?:"offset"|"fixed","side"?:mm,"top"?:mm,"bottom"?:mm,"fixed"?:[x,y,z] mm,"wcs"?:string,"wcsOn"?:"stock"|"part" (whose corner or centre wcs means)},"coolant"?:"off"|"air"|"mist"|"flood"|"machine" (for every operation; "machine" = as set for the machine)},
    {"action":"machine","limits":{...}}
  ]}
 ${newTools ? '' : `Tools: ${OWN_TOOLS} Say it in "reply". `}Never exceed machine limits. ${origins.length ? `Work origin (wcs) options: ${origins.join(', ')}. ` : ''}Material options: ${Object.keys(MATERIALS).join(', ')}.`;
