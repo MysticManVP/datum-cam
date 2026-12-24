@@ -62,3 +62,21 @@ export function autoPlan(s) {
   return { summary: `${operations.length} operations with ${n} cutter${n === 1 ? '' : 's'}: ${rough ? 'roughing' : 'roughing, then finishing'}${sizes.size ? ', then holes' : ''}. Made from fixed rules, without AI.`,
     setupNotes: 'Hold the part so that nothing is in the way of the outside walls: tape and glue, a fixture, or tabs you add yourself. Zero as shown in the setup.', operations, warnings, newTools: [] };
 }
+
+// Which cutters suit this job, before anything is planned: those of the instant plan, a drill and a tap or thread mill for each
+// hole size, a spot drill when there is something to drill, and a ball end mill for curved surfaces.
+// Returns Map tool id -> why. Empty when nothing is known yet.
+export function suggestTools({ draft, holes = [], tools, limits = {}, deburr = false, curved = false }) {
+  const out = new Map(), fits = t => t && (!limits.maxToolDiameter || t.diameter <= limits.maxToolDiameter), put = (t, why) => { if (fits(t) && !out.has(t.id)) out.set(t.id, why); };
+  for (const o of draft?.operations || []) put(tools.find(t => t.id === o.toolId), o.name);
+  let drilled = false;
+  for (const h of holes) {
+    const D = h.diameter, how = holeTool(h, tools.filter(fits)); if (how) put(how.tool, `Holes Ø${mm(D)}`); if (how?.how === 'drill') drilled = true;
+    const [, major, pitch] = /M([\d.]+)(?:×([\d.]+))?/.exec(h.tapDrillFor || '') || [];
+    if (major) { put(tools.find(t => t.type === 'tap' && Math.abs(t.diameter - major) < 0.05 && (!pitch || !t.pitch || Math.abs(t.pitch - pitch) < 0.01)), `Thread ${h.tapDrillFor}`); put(tools.filter(t => t.type === 'thread' && t.diameter < D - 0.2).sort((a, b) => b.diameter - a.diameter)[0], `Thread ${h.tapDrillFor}`); }
+  }
+  if (drilled) put(tools.find(t => t.type === 'spot'), 'Marks the holes before drilling');
+  if (curved) put(tools.filter(t => t.type === 'ball' && fits(t)).sort((a, b) => b.diameter - a.diameter)[0], 'Curved surfaces');
+  if (deburr) put(tools.find(t => ['chamfer', 'vbit'].includes(t.type) && fits(t)), 'Breaks the edges');
+  return out;
+}

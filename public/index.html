@@ -17,6 +17,7 @@
 </head>
 <body>
   <header class="topbar">
+    <button class="ghost" id="btnProjects" title="Show or hide your projects" aria-label="Projects" aria-expanded="false">__folder__</button>
     <div class="projbar" id="projTabs"></div>
     <div class="top-actions">
       <button class="ghost" id="btnOpenProject" title="Open a saved project file">__folder__</button>
@@ -34,7 +35,7 @@
     </div>
   </header>
 
-  <div class="ribbon-wrap"><nav class="ribbon" id="ribbon"></nav><button class="rib-arrow left hidden" id="ribL" title="Scroll left">&#8249;</button><button class="rib-arrow right hidden" id="ribR" title="Scroll right">&#8250;</button></div>
+  <div class="ribbon-wrap"><nav class="ribbon" id="ribbon"></nav></div>
 
   <nav class="command-strip" aria-label="Job tools">
     <button id="quickFind" title="Search commands and operations (Ctrl+K)">Search <kbd>Ctrl K</kbd></button>
@@ -49,6 +50,8 @@
     <button id="quickPost" class="primary" title="Post process and save G-code">Post</button>
   </nav>
 
+  <div class="work-row">
+  <aside class="project-panel hidden" id="projectPanel" aria-label="Projects"></aside>
   <main class="workspace">
     <aside class="browser panel" id="browserPanel">
       <div class="panel-head" id="browserHead" title="Click to collapse / expand"><span class="chev">▾</span>Browser<span class="sub" id="browserCount"></span></div>
@@ -78,6 +81,7 @@
         <select id="simSpeed" title="Playback speed"><option value="1">1×</option><option value="5">5×</option><option value="20" selected>20×</option><option value="100">100×</option><option value="500">500×</option></select>
         <label class="chk"><input type="checkbox" id="simStock" checked /> Stock</label>
         <label class="chk"><input type="checkbox" id="simPaths" checked /> Paths</label>
+        <button class="ghost hidden" id="simLoad" title="Estimated cutting load. Click for the whole graph" aria-expanded="false"></button>
       </div>
       <div class="busy hidden" id="busy"><div class="spinner"></div><span id="busyText">Working…</span></div>
     </section>
@@ -93,6 +97,7 @@
       </form>
     </aside>
   </main>
+  </div>
 
   <footer class="statusbar">
     <span class="tl-label">Operations</span>

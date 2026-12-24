@@ -22,7 +22,7 @@ app.whenReady().then(async () => {
   const shot = async n => { await run('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))'); wc.invalidate(); await sleep(1200); fs.writeFileSync(path.join(outDir, n + '.png'), (await wc.capturePage()).toPNG()); log('shot', n); };
   const helpers = `window.q = s => document.querySelector(s); window.button = t => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === t); true`;
   await until("document.querySelector('#reviewJob')?.onclick"); await run(helpers);
-  await run("button('Machine').click()"); await until("q('#mWizard')"); await shot('0-machine-setup');
+  await run("q('#ribbon [data-t=Setup]').click(); button('Machine').click()"); await until("q('#mWizard')"); await shot('0-machine-setup');
   await run("q('#mWizard').click()"); await until("q('.mwiz')"); await shot('1-import');
   wc.debugger.attach('1.3');
   await run("q('.mwiz .drop-zone').click()");

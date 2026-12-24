@@ -9,6 +9,7 @@ Each plan must follow the complete single-plan schema above, including summary a
 1. Balanced machining. 2. Minimize tool changes. 3. Favor surface finish.
 Keep the same geometry, workholding, material, machining scope and requested finish in every option.
 Use only the supplied tool inventory and original tool IDs. No new tools or manual program steps.
+Each "summary" is one sentence of at most 15 words that says only how this plan differs from the other two.
 Do not omit features for speed. Do not estimate times. Each option must be independently executable.`;
 
 export const PLAN_NAMES = ['Balanced', 'Fewer tool changes', 'Surface finish'];
@@ -76,6 +77,13 @@ export function revision(state, ops) {
 // An option with a problem shows it in red but can still be picked: it's a starting point to edit, and posting runs its
 // own checks.
 // same: options left out because they made exactly the same toolpaths as one shown.
+// The first sentence of a long text, for a card: at most `max` characters, cut between words. more: something was left out
+export function brief(text, max = 120) {
+  const all = String(text || '').replace(/\s+/g, ' ').trim(), first = (/^.*?[.!?](?=\s+["“(]?[A-Z0-9]|$)/.exec(all) || [all])[0];
+  if (first.length <= max) return { short: first, more: first.length < all.length };
+  const cut = first.slice(0, max - 1), at = cut.lastIndexOf(' ');
+  return { short: cut.slice(0, at > max / 2 ? at : max - 1).replace(/[\s,;:·(–-]+$/, '') + '…', more: true };
+}
 export function chooseTrial(rows, esc, fmt, same = [], usual = null) {
   const dlg = document.createElement('dialog');
   dlg.className = 'lab-dialog';
@@ -83,7 +91,7 @@ export function chooseTrial(rows, esc, fmt, same = [], usual = null) {
     <header><div><small>STRATEGY LAB</small><h2>Compare toolpaths</h2></div>
       <label>Seconds per tool change <input type="number" min="0" max="3600" value="0" style="width:84px"></label>
       <button value="cancel" autofocus>Keep original</button></header>
-    <p>Times are the engine's estimates plus the tool-change allowance. Check what each option covers and the stock it leaves before choosing.</p>
+    <p>Times are estimates. Open Details to see what an option does before you choose.</p>
     ${same.length ? `<p>Not shown, because they made exactly the same toolpaths: ${esc(same.join(', '))}.</p>` : ''}
     <section></section></form>`;
   const line = (label, value) => `<div class="lab-line"><span>${label}</span><b>${esc(String(value))}</b></div>`;
@@ -102,8 +110,8 @@ export function chooseTrial(rows, esc, fmt, same = [], usual = null) {
         <p class="${r.block ? 'bad-txt' : 'ok-txt'}">${esc(verdict)}</p>
         ${line('Operations', m.count)}${line('Tools / changes', `${m.tools} / ${m.changes}`)}${line('Cutting / rapid', `${fmt(t.cut)} / ${fmt(t.rapid)}`)}
         ${line('Conflicts / warnings', `${m.conflicts} / ${m.warnings}`)}${line('Wall stock left', `${rep.wall.toFixed(2)} mm`)}${line('Floor stock left', `${rep.floor.toFixed(2)} mm`)}
-        <p>${esc(r.summary || '')}</p>
-        <details><summary>Operations</summary>${r.data.ops.filter(o => o.visible !== false).map(o => `<p><b>${esc(o.name)}</b> · ${fmt(o.stats?.seconds || 0)}${o.reason ? '<br>' + esc(o.reason) : ''}</p>`).join('')}</details>
+        ${r.summary ? `<p class="lab-brief">${esc(brief(r.summary).short)}</p>` : ''}
+        <details><summary>Details</summary>${brief(r.summary).more ? `<p>${esc(r.summary)}</p>` : ''}${r.notes ? `<p><b>Before you cut:</b> ${esc(r.notes)}</p>` : ''}${r.data.ops.filter(o => o.visible !== false).map(o => `<p><b>${esc(o.name)}</b> · ${fmt(o.stats?.seconds || 0)}${o.reason ? '<br>' + esc(o.reason) : ''}</p>`).join('')}</details>
         <button ${r.block ? '' : 'class="primary"'} value="${i}">${r.block ? 'Use anyway' : 'Use this option'}</button></article>`;
     }).join('');
   };

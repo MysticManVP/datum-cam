@@ -147,6 +147,54 @@ export function sliceAbove(tris, z) {
   return res;
 }
 
+// The same region with its round walls made truly round. walls: the upright cylinders of cadfeatures.exactShapes (only a
+// STEP / IGES part has them). A mesh facet cuts across a round wall, up to a few hundredths of a mm inside it; here each such
+// facet is replaced by points on the real circle, no more than ARC_TOL off it. Edges that are not a facet of a wall stay as they are.
+const ARC_TOL = 0.001; // mm
+const roundCache = new WeakMap(); // region -> its round version (sliceAbove returns the same array for the same height)
+export function sliceRound(tris, z, walls) {
+  const region = sliceAbove(tris, z);
+  if (!walls?.length || !region.length) return region;
+  const hit = roundCache.get(region);
+  if (hit && hit.walls === walls) return hit.res;
+  const T = 2 * Math.PI, live = walls.filter(w => w.wall && w.to > z);
+  const wallOf = (ax, ay, bx, by) => {
+    const mx = (ax + bx) / 2, my = (ay + by) / 2, L = Math.hypot(bx - ax, by - ay);
+    if (L < 1e-3) return null;
+    for (const w of live) {
+      const cx = w.point[0], cy = w.point[1], dm = Math.hypot(mx - cx, my - cy);
+      if (dm > w.r + 0.003 || dm < w.r * 0.8 - 0.003) continue;
+      const k = ((Math.floor(Math.atan2(my - cy, mx - cx) / T * 360) % 360) + 360) % 360, wide = w.wall.wide[k];
+      if (w.wall.top[k] < z - 1e-4 || !(wide < 1.2)) continue; // the wall does not reach this height here
+      const low = w.r * Math.cos(wide / 2) - 0.003;
+      if (dm < low || [[ax, ay], [bx, by]].some(([x, y]) => { const d = Math.hypot(x - cx, y - cy); return d < low || d > w.r + 0.003; })) continue;
+      const side = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax); // material is on the left: round a boss anti-clockwise, round a hole clockwise
+      if (w.hollow ? side >= 0 : side <= 0) continue;
+      if (Math.abs((bx - ax) * (mx - cx) + (by - ay) * (my - cy)) / (L * dm) > Math.sin(wide / 2) + 0.01) continue;
+      return w;
+    }
+    return null;
+  };
+  const res = region.map(path => {
+    const n = path.length, on = path.map((p, i) => { const q = path[(i + 1) % n]; return wallOf(p.X / SCALE, p.Y / SCALE, q.X / SCALE, q.Y / SCALE); });
+    if (!on.some(Boolean)) return path;
+    const out = [], put = (x, y) => { const p = { X: Math.round(x * SCALE), Y: Math.round(y * SCALE) }, l = out[out.length - 1]; if (!l || l.X !== p.X || l.Y !== p.Y) out.push(p); };
+    for (let i = 0; i < n; i++) {
+      const p = path[i], w = on[i], u = w || on[(i + n - 1) % n];
+      if (!u) { out.push(p); continue; }
+      { const dx = p.X / SCALE - u.point[0], dy = p.Y / SCALE - u.point[1], d = Math.hypot(dx, dy); put(u.point[0] + dx * u.r / d, u.point[1] + dy * u.r / d); }
+      if (!w) continue;
+      const q = path[(i + 1) % n], a = Math.atan2(p.Y / SCALE - w.point[1], p.X / SCALE - w.point[0]);
+      let da = Math.atan2(q.Y / SCALE - w.point[1], q.X / SCALE - w.point[0]) - a; da -= T * Math.round(da / T);
+      const m = Math.ceil(Math.abs(da) / (2 * Math.acos(Math.max(0.9, 1 - ARC_TOL / w.r))));
+      for (let s = 1; s < m; s++) put(w.point[0] + w.r * Math.cos(a + da * s / m), w.point[1] + w.r * Math.sin(a + da * s / m));
+    }
+    return out;
+  });
+  roundCache.set(region, { walls, res });
+  return res;
+}
+
 // Douglas-Peucker on a closed integer path (anchored at the vertex farthest from vertex 0). Removes the
 // collinear mesh vertices; without it, rounding noise on them makes the offset's inner joins zig-zag.
 function simplifyClosed(path, tol) {

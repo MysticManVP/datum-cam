@@ -21,7 +21,8 @@ export function stiffness(tool, spindle = null) {
 
 /**
  * moves: [{ t, x, y, z }]; grid: heights of the stock before this operation (gets cut); feeds: { rpm, feed, ramp }.
- * Returns { moves, caps, stats }. caps[i]: highest feed per turn (mm/rev) for move i, 0 = no limit. Long moves are split where the limit changes.
+ * Returns { moves, caps, stats, trace }. trace: [position, load, ...] for the load graph; position = move number + how far along it, load 1 = at the limit.
+ * caps[i]: highest feed per turn (mm/rev) for move i, 0 = no limit. Long moves are split where the limit changes.
  */
 export function cutterLoad(moves, { tool, grid: g, feeds, material, spindle = null, slow = true }) {
   const R = tool.diameter / 2, kc = cuttingPressure(material), k = stiffness(tool, spindle), flutes = Math.max(1, Number(tool.flutes) || 2), rpm = Math.max(1, Number(feeds?.rpm) || 10000);
@@ -43,22 +44,30 @@ export function cutterLoad(moves, { tool, grid: g, feeds, material, spindle = nu
     return worst;
   };
   const need = f => Math.max(f * k.bend / LIMIT.bend, f * k.stress / k.limit); // 1 = at the limit
+  // The load is read every `lag` mm, against the stock as it was at the reading before. Curves and tabs are made of much
+  // shorter moves: reading at each of those would only see what the cutter itself had just cleared, and say there is no load.
+  const lag = Math.max(R * 0.4, g.res * 1.5), wait = []; let gone = 0, now = 0;
+  const settle = () => { for (let i = 0; i < wait.length; i += 3) stamp(wait[i], wait[i + 1], wait[i + 2]); wait.length = 0; gone = 0; };
   let p = null, before = 0;
+  const trace = []; let lastV = 0, held = null; // (points on a flat stretch are left out)
+  const mark = (pos, v) => { v = Math.round(v * 1000) / 1000; if (Math.abs(v - lastV) < 0.015 && trace.length) { held = pos; return; } if (held !== null) { trace.push(held, lastV); held = null; } trace.push(pos, v); lastV = v; };
   for (const m of moves) {
     if (m.t === 4) { out.push(m); caps.push(0); continue; }
     const q = [m.x, m.y, m.z];
-    if (!p || m.t === 0 || m.t === 2) { out.push(m); caps.push(0); if (p && m.t === 2) stamp(...q); p = q; continue; }
+    if (!p || m.t === 0 || m.t === 2) { out.push(m); caps.push(0); mark(out.length, 0); settle(); now = 0; if (p && m.t === 2) stamp(...q); p = q; continue; }
     const L2 = Math.hypot(q[0] - p[0], q[1] - p[1]), L = Math.hypot(L2, q[2] - p[2]), feed = Number(m.t === 3 ? feeds?.ramp || feeds?.feed : feeds?.feed) || 1000;
-    const steps = Math.max(1, Math.ceil(L / Math.max(R * 0.4, g.res))), ux = L2 ? (q[0] - p[0]) / L2 : 0, uy = L2 ? (q[1] - p[1]) / L2 : 0, f = [];
+    const steps = Math.max(1, Math.floor(L / lag)), ux = L2 ? (q[0] - p[0]) / L2 : 0, uy = L2 ? (q[1] - p[1]) / L2 : 0, f = [], loads = [];
     for (let s = 1; s <= steps; s++) {
       const u = s / steps, x = p[0] + (q[0] - p[0]) * u, y = p[1] + (q[1] - p[1]) * u, z = p[2] + (q[2] - p[2]) * u;
       // one sample alone is grid noise: a heavy spot is heavy twice in a row
-      const raw = L2 > 1e-6 ? loadAt(x, y, z, ux, uy, feed) : 0, N1 = Math.min(raw, before), over = need(N1); before = raw;
+      gone += L / steps;
+      if (gone >= lag * 0.999) { const raw = L2 > 1e-6 ? loadAt(x, y, z, ux, uy, feed) : 0; now = Math.min(raw, before); before = raw; settle(); }
+      const N1 = now, over = need(N1); loads.push(over);
       if (N1 > stats.force) Object.assign(stats, { force: N1, bend: N1 * k.bend, stress: N1 * k.stress, at: [x, y, z] });
       // force grows with feed^0.75, so the feed has to drop a bit more than the overload
       const want = over > 1 ? over ** (-1 / (1 - EXP)) : 1; f.push(STEPS.find(v => v <= want + 1e-9) ?? STEPS[STEPS.length - 1]);
       if (want < STEPS[STEPS.length - 1]) stats.over = true;
-      stamp(x, y, z);
+      wait.push(x, y, z);
     }
     stats.cut += L;
     if (slow && f.some(v => v < 1)) {
@@ -67,14 +76,16 @@ export function cutterLoad(moves, { tool, grid: g, feeds, material, spindle = nu
         let e = s; while (e + 1 < steps && eased[e + 1] === eased[s]) e++;
         const u = (e + 1) / steps; out.push(e + 1 === steps ? m : { t: m.t, x: p[0] + (q[0] - p[0]) * u, y: p[1] + (q[1] - p[1]) * u, z: p[2] + (q[2] - p[2]) * u });
         caps.push(eased[s] < 1 ? feed * eased[s] / rpm : 0);
+        for (let i = s; i <= e; i++) mark(out.length - 1 + (i - s + 1) / (e - s + 1), loads[i] * eased[s] ** (1 - EXP));
         if (eased[s] < 1) { stats.slowed += L * (e + 1 - s) / steps; stats.worst = Math.min(stats.worst, eased[s]); }
         s = e + 1;
       }
-    } else { out.push(m); caps.push(0); }
+    } else { out.push(m); caps.push(0); loads.forEach((v, i) => mark(out.length - 1 + (i + 1) / steps, v)); }
     p = q;
   }
+  if (held !== null) trace.push(held, lastV);
   const r = v => Math.round(v * 1000) / 1000;
-  return { moves: out, caps, stats: { force: Math.round(stats.force), bend: r(stats.bend), stress: Math.round(stats.stress), at: stats.at?.map(v => Math.round(v * 10) / 10) || null, slowedPart: stats.cut ? r(stats.slowed / stats.cut) : 0, worst: stats.worst, over: stats.over } };
+  return { moves: out, caps, trace, stats: { force: Math.round(stats.force), bend: r(stats.bend), stress: Math.round(stats.stress), at: stats.at?.map(v => Math.round(v * 10) / 10) || null, slowedPart: stats.cut ? r(stats.slowed / stats.cut) : 0, worst: stats.worst, over: stats.over } };
 }
 
 // In words, for the operation's warnings. Empty when there is nothing to say.

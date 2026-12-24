@@ -109,10 +109,10 @@ app.whenReady().then(async () => {
   await ai(3, ''); await until("q('.lab-dialog')"); assert.match(await run("q('.lab-dialog article:nth-child(3)').innerText"), /YOUR USUAL PICK/); await run("click('.lab-dialog header button')"); await until("!q('.aitask')"); assert.equal((await run(learned)).picks['Kept the original'], 1);
 
   step('Everything learned can be seen and forgotten');
-  await run("click('#btnSettings'); q('[data-sec=Learned]').click()"); await settle(500); t = await run("q('#learnList').innerText"); console.log(t.replace(/\s+/g, ' ')); await shot('5-learned');
+  await run("click('#btnSettings'); click('#openLearned')"); await settle(500); t = await run("q('#learnList').innerText"); console.log(t.replace(/\s+/g, ' ')); await shot('5-learned');
   assert.match(t, /spring passes 3/); assert.match(t, /Surface finish/); const count = await run("document.querySelectorAll('[data-forget]').length");
   await run("click('[data-forget]')"); assert.equal(await run("document.querySelectorAll('[data-forget]').length"), count - 1); assert.deepEqual((await run(learned)).rules, []);
-  await run("click('[data-s=learnOn]'); click('#mClose')"); await ai(1, 'something new'); assert.ok(!/WHAT THIS USER LIKES/.test(await run('window.prompts.at(-1)'))); assert.ok(!(await run(learned)).notes.some(n => /something new/.test(n.text)), 'switched off'); await run("click('#mClose')");
+  await run("click('#learnBack'); click('[data-s=learnOn]'); click('#mClose')"); await ai(1, 'something new'); assert.ok(!/WHAT THIS USER LIKES/.test(await run('window.prompts.at(-1)'))); assert.ok(!(await run(learned)).notes.some(n => /something new/.test(n.text)), 'switched off'); await run("click('#mClose')");
 
   step('When the AI is not available, the instant plan is offered');
   await run("window.fakeAI = () => ({ nothing: 1 }); 1"); t = await ai(1, ''); assert.match(t, /instant/); await run("click('#mInstant')"); t = await planned(); assert.match(t, /instant, without AI/);

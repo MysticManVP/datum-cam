@@ -423,7 +423,7 @@ function generate(msg) {
   if (q.clearance > room) { warn.push(`Clearance height ${+q.clearance} → ${+room.toFixed(1)} mm above the stock and clamps (top of the machine’s Z travel)`); q.clearance = room; }
   if (q.retract > q.clearance) q.retract = q.clearance;
   const useRemain = msg.useRemain && remain;
-  const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, findHoles: () => recognisedHoles(H), fixtures: fixtures || [], remain: useRemain ? remain.grid : null };
+  const ctx = { H, Hfix: fixtures?.length ? Hfix : null, tool, q, stock, part: model.bounds, tris: model.tris, warn, holes: null, findHoles: () => recognisedHoles(H), fixtures: fixtures || [], fixtureGap: clear, walls: model.shapes ? model.shapes.walls : null, remain: useRemain ? remain.grid : null };
   if (q.restOnly && !useRemain) warn.push('Rest machining needs the operations before this one — generate all to apply it');
   let out = runStrategy(op.type, ctx);
   const pat = patternSpec(op.params || {}, stock);
@@ -464,7 +464,7 @@ function generate(msg) {
   const stickoutNeeded = stickoutCheck(packed, tool, [H, useRemain ? remain.grid : null], warn, machine?.spindle);
   return {
     moves: packed, warnings: warn, travelSaved, stickoutNeeded, ...(out.cycle ? { cycle: out.cycle } : {}),
-    resolved: { stepover: q.stepover, stepdown: q.stepdown, resolution: res, clearanceZ: topRef + q.clearance, retractZ: topRef + q.retract },
+    resolved: { stepover: q.stepover, stepdown: q.stepdown, resolution: res, ...(ctx.tabs ? { tabs: ctx.tabs.length } : {}), clearanceZ: topRef + q.clearance, retractZ: topRef + q.retract },
     ms: Math.round(performance.now() - t0),
   };
 }
@@ -474,6 +474,7 @@ self.onmessage = (e) => {
   try {
     if (msg.cmd === 'setModel') {
       model = { tris: msg.tris, bounds: msg.bounds, shapes: msg.faceId ? exactShapes(msg.tris, msg.faceId) : null };
+      if (model.shapes) model.shapes.walls = model.shapes.cylinders.filter(c => c.wall);
       hmCache.clear();
       self.postMessage({ id: msg.id, ok: true });
     } else if (msg.cmd === 'analyze') {
@@ -520,17 +521,17 @@ self.onmessage = (e) => {
         if (ramped || skipped) moves = packMoves(r.moves);
       }
       // how hard the cutter works, and a lower feed where that is too much
-      let caps = null, load = null;
+      let caps = null, load = null, trace = null;
       if (msg.load && remain && moves.length) {
         const list = [];
         for (let i = 0; i < moves.length; i += 4) list.push({ t: moves[i], x: moves[i + 1], y: moves[i + 2], z: moves[i + 3] });
         const r = cutterLoad(list, { tool: msg.tool, grid: cloneGrid(remain.grid), ...msg.load });
-        load = r.stats;
+        load = r.stats; trace = Float32Array.from(r.trace);
         if (r.caps.some(c => c > 0)) { moves = packMoves(r.moves); caps = Float32Array.from(r.caps); }
       }
       if (remain) stampMoves(moves, msg.tool);
       const copy = new Float32Array(moves);
-      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped, caps, load }, [copy.buffer]);
+      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped, caps, load, trace }, [copy.buffer]);
     }
   } catch (err) {
     self.postMessage({ id: msg.id, ok: false, error: String(err && err.stack || err) });

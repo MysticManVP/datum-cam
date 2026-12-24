@@ -411,24 +411,39 @@ export async function status() {
   return result;
 }
 
-// Pull the first JSON object/array out of a model reply (handles ```json fences and chatter).
+// Pull the JSON answer out of a model reply. The text around it can hold brackets too ("STATUS: Checking [T1] at [0, 44.5]"), so
+// every readable piece is looked at and the longest object wins (an array only when there is no object).
 export function extractJson(text) {
   const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
   const candidates = [];
   if (fence) candidates.push(fence[1]);
   candidates.push(text);
   for (const c of candidates) {
-    const start = c.search(/[{[]/);
-    if (start < 0) continue;
-    const open = c[start], close = open === '{' ? '}' : ']';
-    let depth = 0, inStr = false, esc = false;
-    for (let i = start; i < c.length; i++) {
-      const ch = c[i];
-      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
-      if (ch === '"') inStr = true;
-      else if (ch === open) depth++;
-      else if (ch === close) { depth--; if (depth === 0) { try { return JSON.parse(c.slice(start, i + 1)); } catch { break; } } }
+    let best = null, len = 0, tries = 0;
+    for (let start = 0; start < c.length && tries < 2000; start++) {
+      const open = c[start], close = open === '{' ? '}' : ']';
+      if (open !== '{' && open !== '[') continue;
+      tries++;
+      let depth = 0, inStr = false, esc = false, end = -1;
+      for (let i = start; i < c.length; i++) {
+        const ch = c[i];
+        if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+        if (ch === '"') inStr = true;
+        else if (ch === open) depth++;
+        else if (ch === close && --depth === 0) { end = i; break; }
+      }
+      let v;
+      if (end >= 0) try { v = JSON.parse(c.slice(start, end + 1)); } catch { /* not JSON */ }
+      if (v !== undefined) {
+        const size = (open === '{' ? 1e9 : 0) + end - start;
+        if (size > len) { best = v; len = size; }
+        start = end;
+      } else if (/^\{\s*"/.test(c.slice(start, start + 40))) { // a broken or cut-off answer: a piece from inside it is not the answer
+        if (end < 0) break;
+        start = end;
+      }
     }
+    if (best) return best;
   }
   return null;
 }

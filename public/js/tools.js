@@ -169,3 +169,13 @@ export function clampFeeds(f, machine = {}) {
   if (machine.maxFeedZ && out.plunge > machine.maxFeedZ) { warn.push(`Plunge ${out.plunge} → ${machine.maxFeedZ} mm/min (machine max Z)`); out.plunge = machine.maxFeedZ; }
   return { feeds: out, warn };
 }
+
+// Moves a tool to another place in the library (sorted by number) and gives every place its number again, so the tools
+// between shift up or down. The numbers in use stay the same, gaps included; if two tools share one, it counts 1, 2, 3 …
+// Operations follow the tool's id, never its number.
+export function moveTool(tools, from, to) {
+  const nums = tools.map(t => Number(t.number)).sort((a, b) => a - b), ok = nums.every((n, i) => Number.isInteger(n) && n > 0 && n !== nums[i - 1]);
+  const list = tools.slice(); list.splice(to, 0, ...list.splice(from, 1));
+  list.forEach((t, i) => { t.number = ok ? nums[i] : i + 1; });
+  return list;
+}

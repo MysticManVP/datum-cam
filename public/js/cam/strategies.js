@@ -6,7 +6,7 @@ import {
 import { detectHoles, refineHoles, flatLevels } from './features.js';
 import { threadForHole, holeFitsTap } from './threads.js';
 import { RAPID, CUT, PLUNGE, RAMP } from './link.js';
-import { sliceAbove, offsetRegion, toLoops, outersOnly, boolOp, rectPath, diskPath, offsetRaw, areaMM2, splitRegion, clipOpen, inRegion, toMM, cleanPaths, dropSmall, SCALE } from './slice.js';
+import { sliceAbove, sliceRound, offsetRegion, toLoops, outersOnly, boolOp, rectPath, diskPath, offsetRaw, areaMM2, splitRegion, clipOpen, inRegion, toMM, cleanPaths, dropSmall, SCALE } from './slice.js';
 
 // ---- exact (mesh slice + polygon offset) path generation for flat tools. null/false => use the grid method.
 const ROUND_TOOLS = ['ball', 'bull', 'chamfer', 'vbit', 'spot', 'drill'];
@@ -16,7 +16,7 @@ const arcTolOf = q => Math.min(0.003, Math.max(2e-4, (Number(q.tolerance) || 0.0
 // Clipper loops have the material on their left; a climb cut keeps it on the right
 const orientExact = (pts, climb) => climb ? pts.slice().reverse() : pts;
 const exactLoops = (ctx, z, d, outerOnly) => {
-  let region = sliceAbove(ctx.tris, z);
+  let region = sliceRound(ctx.tris, z, ctx.walls);
   if (outerOnly) region = outersOnly(region);
   // (a hole that shrinks to under 0.25 mm² is a tool that barely fits: no pass worth cutting)
   return toLoops(offsetRegion(region, d, arcTolOf(ctx.q))).filter(l => !(l.hole && -l.area < 0.25)).map(l => {
@@ -288,7 +288,7 @@ function clearingExact(ctx) {
   const keepMemo = new Map(), cutMemo = new Map();
   const keepAt = z => {
     const k = z.toFixed(5);
-    if (!keepMemo.has(k)) { const reg = sliceAbove(tris, z - al + 1e-3); keepMemo.set(k, reg.length ? cleanPaths(offsetRegion(reg, R + rl, kTol)) : []); }
+    if (!keepMemo.has(k)) { const reg = sliceRound(tris, z - al + 1e-3, ctx.walls); keepMemo.set(k, reg.length ? cleanPaths(offsetRegion(reg, R + rl, kTol)) : []); }
     return keepMemo.get(k);
   };
   const cutAt = z => {
@@ -452,6 +452,24 @@ function clearingExact(ctx) {
   return { passes, cl: offsetGrid(Cl, al), stayDown: q.stayDown, ordered: 'as-is' };
 }
 
+// The tool-centre outline of a pocket level from the exact slice instead of the grid (whose cells are a few tenths of a mm).
+// grid: the outlines the grid found. Returns { exact, grid }: the exact outlines that match one of them, and the grid
+// outlines with no exact match (a gap the cutter only just fits, or a sloped wall under a corner-radius cutter).
+function pocketWalls(ctx, z, outer, enclosedOnly, grid, res) {
+  const { tool, q, stock } = ctx, R = tool.diameter / 2, near2 = 4 * res; // (the grid's outline lies one or two cells inside the true one, more in corners)
+  const keep = offsetRegion(sliceRound(ctx.tris, z - q.axialLeave + 1e-3, ctx.walls), R + q.radialLeave, arcTolOf(q));
+  const m = R + (ctx.fixtureGap || 0);
+  for (const f of ctx.fixtures || []) if (f.ztop > z) keep.push(rectPath(f.xmin - m, f.ymin - m, f.xmax + m, f.ymax + m));
+  const rect = [rectPath(stock.xmin, stock.ymin, stock.xmax, stock.ymax)];
+  let parts = splitRegion(boolOp('diff', [rectPath(stock.xmin - outer, stock.ymin - outer, stock.xmax + outer, stock.ymax + outer)], keep));
+  if (enclosedOnly) parts = parts.filter(c => areaMM2(boolOp('diff', c.paths, rect)) < 0.01);
+  const follows = (pts, near) => { const d = densify(pts, res, true); let miss = 0; for (const p of d) if (!near(p[0], p[1])) miss++; return miss <= d.length * 0.03; };
+  const nearGrid = nearChecker(grid.map(c => c.pts), near2);
+  const exact = parts.flatMap(c => c.paths).map(toMM).filter(p => p.length >= 3 && follows(p, nearGrid));
+  const nearExact = nearChecker(exact, near2);
+  return { exact: exact.map(p => { const o = simplify([...p, p[0]], EXACT_SIMPLIFY); o.pop(); return o.length >= 3 ? o : p; }), grid: grid.filter(c => !follows(c.pts, nearExact)) };
+}
+
 function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
   if (mode === 'adaptive' && !enclosedOnly && !ctx.Hfix && exactTool(ctx, true) && !(ctx.q.restOnly && ctx.remain)) return clearingExact(ctx);
   const { H, tool, q, stock, part, warn } = ctx;
@@ -460,6 +478,7 @@ function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
   const top = q.top ?? stock.zmax;
   const bottom = q.bottom ?? part.zmin;
   const rest = q.restOnly && ctx.remain;
+  const exactWalls = mode === 'pocket' && !rest && exactTool(ctx, true) && !/bone$/.test(q.cornerRelief || ''); // (corner relief adds its own exact wall pass)
   if (rest) mode = 'pocket'; // leftover pockets are small: offset pattern from their edges
   let levels = levelsFrom(top, bottom, q.stepdown);
   if (q.flatDetect) {
@@ -513,13 +532,22 @@ function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
       let maxB = 0;
       for (let k = 0; k < B.length; k++) if (B[k] > maxB) maxB = B[k];
       const offs = [];
-      for (let d = g.res * 0.5; d <= maxB; d += so) offs.push(d);
+      let walls = null;
+      if (exactWalls) { try { walls = pocketWalls(ctx, z, outer, enclosedOnly, isoLoops(B, g, g.res * 0.5, g.res * 3), g.res); } catch (e) { warn.push('Exact pocket wall failed (' + e.message + '); used the grid method'); } }
+      if (walls) for (let d = so - g.res * 0.5; d <= maxB; d += so) offs.push(d);
+      else for (let d = g.res * 0.5; d <= maxB; d += so) offs.push(d);
       offs.reverse(); // inside-out
       for (const [ri, d] of offs.entries()) {
         for (const c of isoLoops(B, g, d, g.res * 3)) {
           const pts = orient(simplify(c.pts, q.tolerance * 0.5), fB, false, climb);
           levelPasses.push({ pts: with3(pts, z), closed: c.closed, entry: ri === 0 ? 'ramp' : 'ramp', zTop: zPrev, ring: ri });
         }
+      }
+      if (walls) {
+        const last = { entry: 'ramp', zTop: zPrev, ring: offs.length };
+        for (const c of walls.grid) levelPasses.push({ pts: with3(orient(simplify(c.pts, q.tolerance * 0.5), fB, false, climb), z), closed: c.closed, ...last });
+        // (Clipper loops have the free area on their left, so the wall is on the right: climb)
+        for (const pts of walls.exact) levelPasses.push({ pts: with3(climb ? pts : pts.slice().reverse(), z), closed: true, ...last });
       }
       passes.push(...levelPasses);
     } else {
@@ -618,7 +646,23 @@ function face(ctx) {
   return { passes, cl: null, stayDown: 0, ordered: 'as-is' };
 }
 
+// A part that was meant to be held by tabs must never lose them quietly: wrong positions fall back to automatic ones.
 function contour2d(ctx) {
+  const out = contour2dRun(ctx), q = ctx.q;
+  if (!q.tabs || !out.passes.length) return out;
+  const picked = q.tabMode === 'picked' && (q.tabPoints || []).length;
+  if (picked && !ctx.tabs?.length && Number(q.tabHeight) > 0 && out.passes.some(p => p.pts[0][2] < (q.bottom ?? ctx.part.zmin) + Number(q.tabHeight) - 1e-6)) {
+    ctx.warn.push('None of the picked tab positions is on the outline, so the tabs were placed automatically. Check where they are.');
+    ctx.q = { ...q, tabMode: 'auto (avoids clamps)' };
+    return contour2dRun(ctx);
+  }
+  const want = picked || Number(q.tabCount) || 4, got = ctx.tabs?.length || 0;
+  if (!got) ctx.warn.push('No tabs were left: this cut does not go below the top of the tabs. Check the bottom and tab heights.');
+  else if (got < want) ctx.warn.push(`Only ${got} of ${want} tabs were left on the outline. Check their positions.`);
+  return out;
+}
+
+function contour2dRun(ctx) {
   if (exactTool(ctx, true)) { try { return contour2dExact(ctx); } catch (e) { ctx.warn.push('Exact outline failed (' + e.message + '); used the grid method'); } }
   if (ctx.q.cornerRelief === 'dogbone' || ctx.q.cornerRelief === 't-bone') ctx.warn.push('Corner relief needs the exact outline (flat tool and a loaded model) — skipped');
   return contour2dGrid(ctx);
@@ -642,13 +686,13 @@ function contour2dExact(ctx) {
   if (onion > 0 && q.finalThrough) levels.push(bottom + q.axialLeave);
   const tabTop = bottom + (Number(q.tabHeight) || 0);
   const tabW = (Number(q.tabWidth) || 6) + 2 * R;
-  const picked = q.tabMode === 'picked' ? (q.tabPoints || []).map(p => [+p[0], +p[1]]) : null;
+  const picked = q.tabMode === 'picked' ? tabPointsOf(q) : null;
   const passes = [];
   let zPrev = top;
   for (const [li, z] of levels.entries()) {
     for (const [oi, loops] of loopsByOff.entries()) for (const lp of loops) {
       let pts = with3(lp, z);
-      if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, 0.1, picked, ctx.fixtures, R);
+      if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, 0.1, picked, ctx, R);
       const pass = { pts, closed: true, entry: 'ramp', zTop: zPrev, wall: true, climb };
       passes.push(li === levels.length - 1 && oi === loopsByOff.length - 1 ? springCopy(pass, q.springPasses) : pass);
     }
@@ -685,7 +729,7 @@ function contour2dLevels(ctx, mkLoops, bottom, top, climb) {
   }
   const tabTop = bottom + (Number(q.tabHeight) || 0);
   const tabW = (Number(q.tabWidth) || 6) + 2 * R;
-  const picked = q.tabMode === 'picked' ? (q.tabPoints || []).map(p => [+p[0], +p[1]]) : null;
+  const picked = q.tabMode === 'picked' ? tabPointsOf(q) : null;
   const passes = [];
   for (const seg of segs) {
     if (!(seg.zHi > seg.zLo + 1e-6)) continue;
@@ -696,7 +740,7 @@ function contour2dLevels(ctx, mkLoops, bottom, top, climb) {
     for (const [li, z] of levels.entries()) {
       for (const [oi, loops] of loopsByOff.entries()) for (const lp of loops) {
         let pts = with3(lp, z);
-        if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, 0.1, picked, ctx.fixtures, R);
+        if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, 0.1, picked, ctx, R);
         const pass = { pts, closed: true, entry: 'ramp', zTop: zPrev, wall: true, climb };
         passes.push(seg.bottom && li === levels.length - 1 && oi === loopsByOff.length - 1 ? springCopy(pass, q.springPasses) : pass);
       }
@@ -730,13 +774,13 @@ function contour2dGrid(ctx) {
   if (onion > 0 && q.finalThrough) levels.push(bottom + q.axialLeave);
   const tabTop = bottom + (Number(q.tabHeight) || 0);
   const tabW = (Number(q.tabWidth) || 6) + 2 * R;
-  const picked = q.tabMode === 'picked' ? (q.tabPoints || []).map(p => [+p[0], +p[1]]) : null;
+  const picked = q.tabMode === 'picked' ? tabPointsOf(q) : null;
   const passes = [];
   let zPrev = top;
   for (const [li, z] of levels.entries()) {
     for (const [oi, loops] of loopsByOff.entries()) for (const lp of loops) {
       let pts = with3(lp, z);
-      if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, g.res * 0.5, picked, ctx.fixtures, R);
+      if (q.tabs && z < tabTop) pts = applyTabs(pts, Number(q.tabCount) || 4, tabW, tabTop, g.res * 0.5, picked, ctx, R);
       const pass = { pts, closed: true, entry: 'ramp', zTop: zPrev, wall: true, climb };
       passes.push(li === levels.length - 1 && oi === loopsByOff.length - 1 ? springCopy(pass, q.springPasses) : pass);
     }
@@ -826,7 +870,12 @@ function fillHoles(mask, nx, ny) {
   for (let k = 0; k < mask.length; k++) if (labels[k] >= 0 && !border[labels[k]]) mask[k] = 1;
 }
 
-function applyTabs(pts, n, width, zTab, step, picked, fixtures = [], R = 0) {
+// (older projects and AI answers can hold {x, y} instead of [x, y])
+const tabPointsOf = q => (q.tabPoints || []).map(p => Array.isArray(p) ? [+p[0], +p[1]] : [+p?.x, +p?.y]).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+
+// ctx.tabs collects where tabs were really left, so the app can say so and nobody has to trust the setting.
+function applyTabs(pts, n, width, zTab, step, picked, ctx, R = 0) {
+  const fixtures = ctx.fixtures || [];
   const loop = densify(pts, step, true);
   const L = polyLength([...loop, loop[0]]);
   const arc = [0];
@@ -844,6 +893,7 @@ function applyTabs(pts, n, width, zTab, step, picked, fixtures = [], R = 0) {
       return c;
     });
   }
+  for (const c of centers) { const p = at(c), l = ctx.tabs || (ctx.tabs = []); if (!l.some(t => Math.hypot(t[0] - p[0], t[1] - p[1]) < width / 2)) l.push([p[0], p[1]]); }
   let s = 0;
   return loop.map((p, i) => {
     if (i) s += Math.hypot(p[0] - loop[i - 1][0], p[1] - loop[i - 1][1]);

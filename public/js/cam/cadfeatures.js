@@ -33,8 +33,20 @@ function circleFit(pts) { // least squares, then the largest distance off the ci
   return { x: mx + a, y: my + b, r, err };
 }
 
+function wallOf(list, c) {
+  const top = new Float32Array(360).fill(-Infinity), wide = new Float32Array(360), T = 2 * Math.PI;
+  for (const tr of list) {
+    const a = tr.map(p => Math.atan2(p[1] - c[1], p[0] - c[0])).map((v, _, all) => { let d = v - all[0]; d -= T * Math.round(d / T); return all[0] + d; });
+    const lo = Math.min(...a), hi = Math.max(...a), z = Math.max(tr[0][2], tr[1][2], tr[2][2]);
+    for (let d = Math.floor(lo / T * 360); d < hi / T * 360; d++) { const k = ((d % 360) + 360) % 360; if (z > top[k]) top[k] = z; if (hi - lo > wide[k]) wide[k] = hi - lo; }
+  }
+  return { top, wide };
+}
+
 // tris: 9 numbers a triangle; faceId: one id per triangle. Returns { cylinders, cones, planes }.
 // cylinder: { axis, point (on the axis, nearest the origin), r, from, to (along the axis), hollow (a hole or an inside corner), sweep (degrees round) }
+// An upright cylinder also has wall: for each whole degree round it (world X = 0), the height its face reaches there (-Infinity:
+// no face) and the widest mesh facet there (radians), so a slice can tell a facet of the round wall from a real flat.
 export function exactShapes(tris, faceId) {
   const faces = new Map(), nT = tris.length / 9;
   for (let t = 0; t < nT; t++) {
@@ -60,7 +72,7 @@ export function exactShapes(tris, faceId) {
       let inward = 0; f.n.forEach((n, i) => { const q = f.p[i][0].map((_, k) => (f.p[i][0][k] + f.p[i][1][k] + f.p[i][2][k]) / 3 - centre[k]); inward -= Math.sign(dot(n, q)) * f.a[i]; });
       const seen = new Uint8Array(360); // which way round it goes
       f.p.forEach(tr => { const an = tr.map(p => Math.atan2(dot(p, v) - c.y, dot(p, u) - c.x) * 180 / Math.PI); let lo = Math.min(...an), hi = Math.max(...an); if (hi - lo > 180) { const w = an.map(x => x < 0 ? x + 360 : x); lo = Math.min(...w); hi = Math.max(...w); } for (let d = Math.floor(lo); d < hi; d++) seen[(d + 720) % 360] = 1; });
-      cylinders.push({ axis, point: centre, r: c.r, from: Math.min(...along), to: Math.max(...along), hollow: inward > 0, seen });
+      cylinders.push({ axis, point: centre, r: c.r, from: Math.min(...along), to: Math.max(...along), hollow: inward > 0, seen, ...(Math.abs(axis[2]) > 0.99999 ? { wall: wallOf(f.p, centre) } : {}) });
       continue;
     }
     const cc = [cov[0] - mean[0] * mean[0], cov[1] - mean[0] * mean[1], cov[2] - mean[0] * mean[2], cov[3] - mean[1] * mean[1], cov[4] - mean[1] * mean[2], cov[5] - mean[2] * mean[2]];
@@ -71,7 +83,9 @@ export function exactShapes(tris, faceId) {
   const out = [];
   for (const c of cylinders) {
     const m = out.find(o => o.hollow === c.hollow && Math.abs(o.r - c.r) < 0.005 && dot(o.axis, c.axis) > 0.99999 && Math.hypot(...o.point.map((v, k) => v - c.point[k])) < 0.01 && c.from <= o.to + 0.02 && c.to >= o.from - 0.02);
-    if (m) { m.from = Math.min(m.from, c.from); m.to = Math.max(m.to, c.to); c.seen.forEach((v, k) => { if (v) m.seen[k] = 1; }); } else out.push(c);
+    if (m) { m.from = Math.min(m.from, c.from); m.to = Math.max(m.to, c.to); c.seen.forEach((v, k) => { if (v) m.seen[k] = 1; });
+      if (m.wall && c.wall) for (let k = 0; k < 360; k++) { m.wall.top[k] = Math.max(m.wall.top[k], c.wall.top[k]); m.wall.wide[k] = Math.max(m.wall.wide[k], c.wall.wide[k]); }
+    } else out.push(c);
   }
   return { cylinders: out.map(({ seen, ...c }) => ({ ...c, r: Math.round(c.r * 1e4) / 1e4, sweep: seen.reduce((a, b) => a + b, 0) })), cones, planes };
 }

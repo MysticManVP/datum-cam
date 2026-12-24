@@ -147,14 +147,22 @@ You can do any of it by telling the AI, for example *"make the panels 30% and gi
 
 **Exporting from Fusion:** in the wizard, click **Add the script to Fusion**. Then in Fusion go to *Utilities → Add-Ins → Scripts and Add-Ins*, pick **DatumCAMExport** and click **Run**. The script only reads your design and never changes it.
 
+### Projects
+
+The folder button at the top left shows every project on this computer, with folders and search. Tabs are the projects you have open; closing a tab keeps the project.
+
 ### Planning
 
 - **Can I make this?** Before any toolpath, Datum CAM works out what your own cutters can reach, holders included. It lists what can't be made and what needs care (tight corners, tall walls, deep holes, thin walls, undercuts, parts too big for the machine) and names the cutter that would help.
 - **Plan the sides:** finds the fewest sides a part has to be cut from, makes a setup for each one, and can plan them all one after the other. Each side only cuts what the earlier ones could not reach.
 - **Instant plan:** a complete plan from fixed rules in a few seconds, without AI and offline. The AI gets the same plan as a draft to improve, and it is offered when the AI isn't available.
-- **Exact sizes from STEP and IGES:** holes and inside corners are read from the CAD faces instead of the mesh.
-- **Learns how you like things:** from what you change in plans, what you write in the notes box and which of the three plans you pick. Change the same thing twice and the instant plan does it by itself. See it, delete it or turn it off in *Settings → Learned*. It stays on this computer, and goes to your AI provider only as part of a plan request.
-- **Cutter load:** estimates how far the cutter bends along the path and lowers the feed only in the heavy spots. It is an estimate, so listen to your machine.
+- **Tools for the plan:** the cutters that suit the part are already ticked. Change the ticks as you like: the plan only uses the ticked ones.
+- **Exact sizes from STEP and IGES:** holes and inside corners are read from the CAD faces, and contours and pockets follow the true circles of round walls instead of the mesh. Curves that are not circles, and STL files, still use the mesh.
+- **An assistant that checks itself:** every change you ask for is checked, applied and compared with the job before. The list under the answer shows what really changed, and anything that didn't work goes back to the AI once or is shown as *Not done*.
+- **Learns how you like things:** from what you change in plans, what you write in the notes box and which of the three plans you pick. Change the same thing twice and the instant plan does it by itself. See it, delete it or turn it off in *Settings → Learned from you*. It stays on this computer, and goes to your AI provider only as part of a plan request.
+- **Cutter load:** estimates how far the cutter bends along the path and lowers the feed only in the heavy spots. It is an estimate, so listen to your machine. The simulation shows it as a graph; click it for the whole job.
+- **Zero on the stock or on the part:** choose which one the work origin's corner belongs to. Zero on the part is handy for cut-outs from a bigger sheet: jog to where the part's corner should be.
+- **Tool order:** drag tools by the dots in the library, and the tool numbers follow.
 
 ### Job tools
 

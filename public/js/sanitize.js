@@ -16,7 +16,7 @@ function cleanValue(v, key) {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v === 'boolean' || v === null) return v;
   if (typeof v === 'string') return key === 'manualText' ? cleanCode(v) : cleanName(v, 2000);
-  if (Array.isArray(v)) return v.slice(0, 5000).map(p => Array.isArray(p) ? p.slice(0, 3).map(x => finite(x, 0)) : finite(p, 0));
+  if (Array.isArray(v)) return v.slice(0, 5000).map(p => Array.isArray(p) ? p.slice(0, 3).map(x => finite(x, 0)) : p && typeof p === 'object' ? [p.x, p.y, ...(p.z == null ? [] : [p.z])].map(x => finite(x, 0)) : finite(p, 0));
   return null;
 }
 
@@ -44,7 +44,7 @@ export function cleanOp(op, ops, newId) {
 const cleanStock = (s, def, origins) => ({
   ...def, mode: oneOf(s?.mode, ['offset', 'fixed'], def.mode),
   side: finite(s?.side, def.side), top: finite(s?.top, def.top), bottom: finite(s?.bottom, def.bottom),
-  fixed: nums(s?.fixed, 3, def.fixed), wcs: oneOf(s?.wcs, origins, def.wcs),
+  fixed: nums(s?.fixed, 3, def.fixed), wcs: oneOf(s?.wcs, origins, def.wcs), ...(s?.wcsOn === 'part' ? { wcsOn: 'part' } : {}),
 });
 const cleanFixtures = list => (Array.isArray(list) ? list : []).slice(0, 50).map(f => ({
   kind: f?.kind === 'keep-out' ? 'keep-out' : 'clamp', name: cleanName(f?.name, 40) || 'Clamp', enabled: f?.enabled !== false,
@@ -63,7 +63,7 @@ export function cleanProject(p, { ops, newId, defaultStock, origins }) {
   const out = {
     stock, material: cleanName(p.material, 60) || undefined, fixtures: cleanFixtures(p.fixtures),
     placement: Array.isArray(p.placement) ? nums(p.placement, 2, [0, 0]) : null, ops: opList(p.ops),
-    chat: (Array.isArray(p.chat) ? p.chat : []).slice(-60).map(m => ({ role: oneOf(m?.role, ['ai', 'user', 'sys'], 'sys'), text: cleanName(m?.text, 8000) })),
+    chat: (Array.isArray(p.chat) ? p.chat : []).slice(-60).map(m => ({ role: oneOf(m?.role, ['ai', 'user', 'sys'], 'sys'), text: cleanName(m?.text, 8000), ...(m?.extra ? { extra: cleanCode(m.extra).slice(0, 4000) } : {}) })),
     part: p.part && typeof p.part === 'object' ? { name: cleanName(p.part.name, 200), units: oneOf(p.part.units, ['mm', 'cm', 'm', 'inch'], 'mm'),
       upAxis: oneOf(p.part.upAxis, ['Z', 'Y'], 'Z'), rotation: nums(p.part.rotation, 3, [0, 0, 0]) } : null,
     activeSetup: safeId(p.activeSetup),

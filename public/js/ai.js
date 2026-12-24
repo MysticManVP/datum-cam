@@ -48,8 +48,8 @@ export async function streamAI({ provider, prompt, images = [], model, onEvent =
 // Asks the model to narrate its progress so the app can show live status updates.
 export const STATUS_RULE = `Before the JSON, write 3-8 short progress lines (no braces), each on its own line starting with "STATUS: " describing what you are checking or deciding, e.g. "STATUS: Found 4 through holes, planning drilling". Then output the JSON object.`;
 
-const opCatalog = () => 'Heights: "clearance" and "retract" are distances in mm ABOVE THE TOP OF THE STOCK AND CLAMPS (defaults 10 and 4), not absolute Z. Leave them out unless there is a reason. Clamp height is already added automatically, and clearance must fit in the machine\'s roomAboveStockTop. "top" and "bottom" are absolute Z.\n' + Object.entries(OPS).map(([k, o]) =>
-  `- ${k} (${o.name}, ${o.group}): ${o.desc}. Tool types: ${o.tools.join('/')}. Params: ${o.params.filter(p => p.type !== 'points').map(p => p.key + (p.options ? `[${p.options.filter(v => v !== 'custom code').join('|')}]` : '')).join(', ')}`).join('\n');
+const opCatalog = (full = false) => 'Heights: "clearance" and "retract" are distances in mm ABOVE THE TOP OF THE STOCK AND CLAMPS (defaults 10 and 4), not absolute Z. Leave them out unless there is a reason. Clamp height is already added automatically, and clearance must fit in the machine\'s roomAboveStockTop. "top" and "bottom" are absolute Z.\n' + Object.entries(OPS).map(([k, o]) =>
+  `- ${k} (${o.name}, ${o.group}): ${o.desc}. Tool types: ${o.tools.join('/')}. Params: ${o.params.filter(p => full || p.type !== 'points').map(p => p.key + (full ? ` (${p.type === 'points' ? 'list of [x,y] in mm' : p.label + (p.unit ? ', ' + p.unit : '') + (p.type === 'bool' ? ', true/false' : '')})` : '') + (p.options ? `[${p.options.filter(v => v !== 'custom code').join('|')}]` : '')).join(', ')}`).join('\n');
 
 export function machinePrompt({ stats, units, upAxis, notes }) {
   return `You are a CNC machine expert helping configure CAM software.
@@ -79,7 +79,7 @@ The work envelope must lie inside the model bounding box and sit on/above the ta
 // The user's own cutters only, unless they asked for new ones.
 const OWN_TOOLS = 'These are the only cutters the user owns. Never invent, add or ask for another one, and never use an id that is not in the list. If something can\'t be machined with them, do what is possible, leave the rest out, and say which cutter would be needed.';
 
-export function planPrompt({ summary, material, machine, tools, quality, notes, stock, deburr, setup, newTools = false, draft = null, learned = '', findings = [], side = '' }) {
+export function planPrompt({ summary, material, machine, tools, quality, notes, stock, deburr, setup, newTools = false, draft = null, learned = '', findings = [], side = '', notPicked = 0 }) {
   return `You are an expert CNC machinist and CAM programmer. Plan a complete 3-axis machining strategy for this part.
 Attached: rendered views of the part (grey) inside the stock (orange box). +X red, +Y green, +Z up. Units mm. WCS coordinates below are the internal frame: part bounding box starts at (0,0,0); stock box = ${JSON.stringify(stock)}.${setup ? ` This is setup "${setup.name}" (work offset ${setup.workOffset}${setup.flipped ? ', part flipped for the second side' : ''}); plan only the operations for this setup.` : ''}
 
@@ -99,41 +99,53 @@ ${JSON.stringify(tools.map(t => ({ id: t.id, number: t.number, type: t.type, dia
 AVAILABLE OPERATIONS (Fusion 360-style). Params are optional; omit to use automatic values. Heights "top"/"bottom" are absolute Z in the frame above. stepover/stepdown in mm.
 ${opCatalog()}
 
-Rules: order operations as they should run (facing, roughing, rest/semi-finish, finishing, drilling/holes${deburr ? ', chamfer' : ''}). Only add chamfer/deburr operations (chamfer2d) when deburr is requested (deburr: ${deburr ? 'true' : 'false'}). When roughing leaves axial stock, finish flat areas with a Flat pass. Choose tools that physically fit the features (tool radius vs. internal corners & hole sizes; flute length vs. depth). A tool's stickout is how far its tip is below the holder: it must be more than the depth being cut below any stock or wall next to the tool, or the holder hits it. Respect machine limits (stepdown <= maxDOC, stepover <= maxWOC, slotting depth <= maxSlotDepth, rpm/feeds in range). Leave stock on roughing when finishing follows. When roughing leaves radial stock, always follow it with a wall-finishing pass (2D Contour for prismatic walls, Contour/waterline for 3D walls) using a tool that fits the smallest internal corner. Finishing passes include one spring pass by default (springPasses: 1); increase it for long tools or tight tolerances; set 0 to save time when accuracy doesn't matter. Rough everything first (largest tool first), then rest-rough, then finish walls, then floors, then holes, then chamfer/deburr last. Group operations by tool. Threaded holes: a hole with tapDrillFor (e.g. "M5×0.8") is drilled for that thread; cut it with a Thread operation (thread mill smaller than the hole, threadDia 0 and pitch "auto" pick the standard thread) — use Tap only if machine minRPM × pitch is at most maxFeedZ, otherwise tapping is impossible on this machine. Holes without tapDrillFor are plain holes: never thread them. The match is by size only, so whenever you thread a hole, say in setupNotes which holes you assumed are threaded and that the operation can be deleted if they are plain holes. Thin walls: finish them level by level right after roughing them. The app also re-orders operations automatically. Keep it practical for the machine type.
+${notPicked ? `The user picked the TOOLS above for this job. ${notPicked} other cutter(s) were left out on purpose: use only the ones listed, and if one more kind of cutter would clearly help, say which in "warnings".\n` : ''}Rules: order operations as they should run (facing, roughing, rest/semi-finish, finishing, drilling/holes${deburr ? ', chamfer' : ''}). Only add chamfer/deburr operations (chamfer2d) when deburr is requested (deburr: ${deburr ? 'true' : 'false'}). When roughing leaves axial stock, finish flat areas with a Flat pass. Choose tools that physically fit the features (tool radius vs. internal corners & hole sizes; flute length vs. depth). A tool's stickout is how far its tip is below the holder: it must be more than the depth being cut below any stock or wall next to the tool, or the holder hits it. Respect machine limits (stepdown <= maxDOC, stepover <= maxWOC, slotting depth <= maxSlotDepth, rpm/feeds in range). Leave stock on roughing when finishing follows. When roughing leaves radial stock, always follow it with a wall-finishing pass (2D Contour for prismatic walls, Contour/waterline for 3D walls) using a tool that fits the smallest internal corner. Finishing passes include one spring pass by default (springPasses: 1); increase it for long tools or tight tolerances; set 0 to save time when accuracy doesn't matter. Rough everything first (largest tool first), then rest-rough, then finish walls, then floors, then holes, then chamfer/deburr last. Group operations by tool. Threaded holes: a hole with tapDrillFor (e.g. "M5×0.8") is drilled for that thread; cut it with a Thread operation (thread mill smaller than the hole, threadDia 0 and pitch "auto" pick the standard thread) — use Tap only if machine minRPM × pitch is at most maxFeedZ, otherwise tapping is impossible on this machine. Holes without tapDrillFor are plain holes: never thread them. The match is by size only, so whenever you thread a hole, say in setupNotes which holes you assumed are threaded and that the operation can be deleted if they are plain holes. Thin walls: finish them level by level right after roughing them. The app also re-orders operations automatically. Keep it practical for the machine type.
 Finishing is mandatory: if any roughing operation leaves stock (radial or axial stock-to-leave > 0), the plan MUST also include finishing passes - a waterline (contour) pass for the walls and a Flat pass for the floors, both with radialLeave 0 and axialLeave 0 - unless the user asked for roughing only.
 
 ${STATUS_RULE}
 JSON format:
-{"summary": string, "setupNotes": string (workholding, zeroing, warnings),
+{"summary": string (one plain sentence, at most 20 words), "setupNotes": string (at most 4 short sentences: holding, zeroing, and only warnings that matter for this job),
 ${newTools ? ' "newTools": [ {"id":"N1","number":int,"type":..., "diameter":mm, "flutes":int, "fluteLength":mm, "stickout":mm, "cornerRadius"?:mm, "angle"?:deg, "name":string} ],\n' : ''} "operations": [ {"type": one of [${Object.keys(OPS).join(', ')}], "name": string, "toolId": string, "params": {...}, "feeds": {"rpm":int,"feed":mm/min,"plunge":mm/min,"ramp":mm/min,"coolant":"off"|"mist"|"flood"|"air"}, "reason": string } ],
  "warnings": [string],
  "remember": [string] (only lasting wishes about how this user likes to work that are clearly in USER NOTES and would hold for other parts too, each in a few words, e.g. "Never uses holding tabs". Nothing about this one part. Usually empty)}`;
 }
 
-export function chatPrompt({ message, context, history, newTools = false }) {
+// again: what a first answer missed (aiedits.secondTry)
+export function chatPrompt({ message, context, history, newTools = false, again = '', origins = [] }) {
   return `You are the AI assistant inside a CAM application (Fusion 360-style, 3-axis). Help the user and, when they ask for changes, edit the setup.
 CURRENT SETUP (JSON):
 ${JSON.stringify(context)}
 
 AVAILABLE OPERATION TYPES:
-${opCatalog()}
+${opCatalog(true)}
 
 RECENT CONVERSATION:
-${history.map(h => `${h.role.toUpperCase()}: ${h.text}`).join('\n') || '(none)'}
+${history.map(h => `${h.role.toUpperCase()}: ${h.text}${h.extra ? `\n(what the app really did: ${h.extra})` : ''}`).join('\n') || '(none)'}
 
 USER: ${message}
+${again ? `\n${again}\n` : ''}
+Rules for changes:
+- Work through EVERY change in the user's message, also short ones like "only 2 tabs" or "2 ops total". Each needs an action; nothing changes unless an action does it. Never say something is done when no action does it.
+- Use the exact setting names above and the operation ids from CURRENT SETUP. Read the current value first: if a setting already has the wanted value but the user says it isn't working, look for what overrides it.
+- For a number of tabs set "tabs": true and "tabCount", and leave the positions automatic unless the user names places.
+- When the user names a tool by number (T5, tool 5) they mean its "number". Actions use its "id", which can look like another number.
+- "Only N operations" means delete or merge until N are left. A total for the job counts every operation.
+- The app checks each action, lists the exact changes under your reply and tells you what failed. Keep the reply about why, and about anything you could NOT do.
 
 ${STATUS_RULE}
 JSON format:
 {"reply": string (concise, practical machinist advice),
+ "asked": true if the user asked for a change, false for a question,
+ "notDone": [string] (each thing the user asked for that your actions do not do, with the reason. Usually empty),
  "actions": [ // optional, only if the user asked for changes
-   {"action":"update","id":opId,"name"?:string,"toolId"?:string,"params"?:{...},"feeds"?:{...}},
+   {"action":"update","id":opId,"name"?:string,"toolId"?:string,"params"?:{...},"feeds"?:{...},"visible"?:false to switch it off},
    {"action":"add","op":{"type":...,"name":...,"toolId":...,"params":{...},"feeds":{...}},"after"?:opId},
    {"action":"delete","id":opId},
    {"action":"reorder","ids":[opId,...]},
-${newTools ? '   {"action":"addTool","tool":{"id":"N1","number":int,"type":...,"diameter":...,"flutes":...,"fluteLength":...,"name":...}},\n' : ''}   {"action":"machine","limits":{...}}
+${newTools ? '   {"action":"addTool","tool":{"id":"N1","number":int,"type":...,"diameter":...,"flutes":...,"fluteLength":...,"name":...}},\n' : ''}   {"action":"setup","material"?:string,"stock"?:{"mode"?:"offset"|"fixed","side"?:mm,"top"?:mm,"bottom"?:mm,"fixed"?:[x,y,z] mm,"wcs"?:string,"wcsOn"?:"stock"|"part" (whose corner or centre wcs means)}},
+   {"action":"machine","limits":{...}}
  ]}
-${newTools ? '' : `Tools: ${OWN_TOOLS} Say it in "reply". `}Never exceed machine limits. Material options: ${Object.keys(MATERIALS).join(', ')}.`;
+${newTools ? '' : `Tools: ${OWN_TOOLS} Say it in "reply". `}Never exceed machine limits. ${origins.length ? `Work origin (wcs) options: ${origins.join(', ')}. ` : ''}Material options: ${Object.keys(MATERIALS).join(', ')}.`;
 }
 
 export function machinePhotoPrompt({ travel, clearance, notes }) {

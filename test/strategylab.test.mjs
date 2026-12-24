@@ -1,7 +1,7 @@
 // Strategy Lab helpers, the job "stamp" that expires simulation results.
 // Run: node test/strategylab.test.mjs
 import assert from 'node:assert/strict';
-import { pricedTime, metrics, validTrial, validateRepair, repairTarget, revision } from '../public/js/strategylab.js';
+import { pricedTime, metrics, validTrial, validateRepair, repairTarget, revision, brief } from '../public/js/strategylab.js';
 
 // --- metrics: hidden operations don't count; tool changes counted in order
 const ops = [{ toolId: 'a', type: 'face', stats: { seconds: 15 } }, { toolId: 'b', stats: { seconds: 25 } }, { toolId: 'a', visible: false, stats: { seconds: 11 } }];
@@ -42,4 +42,7 @@ job[0].params.angle = 45; assert.notEqual(stamp, revision(state, job), 'operatio
 assert.equal(stamp, revision(state, job));
 job[0].moves = new Float32Array(4); assert.notEqual(stamp, revision(state, job), 'regenerated toolpath');
 
+// cards show one short sentence; the rest is behind Details
+assert.deepEqual(brief('Uses one cutter. Place the stock flat.'), { short: 'Uses one cutter.', more: true }); assert.deepEqual(brief('Spots 0.5 mm deep with the Ø4 drill.'), { short: 'Spots 0.5 mm deep with the Ø4 drill.', more: false }); assert.deepEqual(brief(null), { short: '', more: false });
+const long = brief('Balanced machining: spot all 8 hole positions 0.5 mm deep with the 4 mm spot drill, then cut the perimeter with the 8 mm DLC end mill in 1 mm steps, with two finishing passes. The holes are marked only.'); assert.ok(long.short.length <= 120 && long.short.endsWith('…') && long.more, long.short);
 console.log('strategy lab tests passed');
