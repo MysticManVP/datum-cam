@@ -1,5 +1,5 @@
 // Smart operation order. Run: node test/order.test.mjs
-import { smartOrder, toolChanges } from '../public/js/order.js';
+import { wantsSpotLast, smartOrder, toolChanges } from '../public/js/order.js';
 
 let fail = 0;
 const check = (ok, msg) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${msg}`); if (!ok) fail++; };
@@ -30,7 +30,10 @@ check(idx(r, 'thr') > idx(r, 'bore') && idx(r, 'thr') > idx(r, 'dr'), 'thread af
 check(idx(r, 'dr') < idx(r, 'bore'), 'pre-drill before boring');
 
 r = run([op('drill', 'drill', 'T2'), op('spot', 'drill', 'T3'), op('rough', 'adaptive', 'T1')]);
-check(r.order[0] === 'spot' && idx(r, 'rough') < idx(r, 'drill'), 'spot drill first, drilling after roughing');
+check(r.order.join() === 'rough,spot,drill', 'spotting on cut surfaces: after roughing, just before drilling');
+r = run([op('spot', 'drill', 'T3'), op('rough', 'adaptive', 'T1'), op('cut', 'contour2d', 'T1', { tabs: true })], ctx({ spotLast: true }));
+check(r.order.join() === 'rough,cut,spot', 'spotting last of all when the user asks for it');
+check(['Spotting should be the final op', 'rough it. do the spot drilling at the very end', 'spotting last'].every(wantsSpotLast) && !['finish the walls last', 'spot the holes 0.5 mm. cut out last', ''].some(wantsSpotLast), 'reads the wish from the notes');
 
 const thin = [op('rough1', 'adaptive', 'T1'), op('rough2', 'adaptive2d', 'T2'), op('wall', 'contour2d', 'T2'), op('floor', 'flat', 'T2')];
 r = run(thin, ctx({ thinWalls: [{ zmin: 0, zmax: 20, bbox: [0, 0, 1, 1] }] }));

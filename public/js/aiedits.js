@@ -22,6 +22,7 @@ export function toPoints(v) {
 // One setting: { value } or { problem }
 export function checkValue(p, v) {
   const name = `“${p.label.replace(/ \(.*\)/, '')}” (${p.key})`;
+  if (p.key === 'spotOnly' && (typeof v === 'boolean' || /^(true|yes|on|false|no|off)$/i.test(String(v)))) return { value: v === true || /^(true|yes|on)$/i.test(String(v)) ? 0.5 : 0 }; // (often answered as yes / no)
   if (p.type === 'bool') {
     if (typeof v === 'boolean') return { value: v };
     if (/^(true|yes|on|1)$/i.test(String(v))) return { value: true };
@@ -98,9 +99,10 @@ export function opChanges(def, a, b, tool = id => id) {
   return out;
 }
 
+const PLACES = { left: 0, right: 0, front: 1, back: 1, center: 2, centre: 2, middle: 2 };
 const STOCK = { side: 'Stock side offset', top: 'Stock top offset', bottom: 'Stock bottom offset' };
 // Material and stock. Returns { stock, material, changes, problems }
-export function checkSetup(a, { stock, material, materials, origins }) {
+export function checkSetup(a, { stock, material, materials, origins, part = null }) {
   const next = structuredClone(stock), changes = [], problems = []; let mat = material, coolant;
   if (a.coolant !== undefined) { const c = String(a.coolant).trim().toLowerCase(); if (['off', 'air', 'mist', 'flood', 'machine'].includes(c)) coolant = c; else problems.push(`Coolant must be off, air, mist, flood or machine, not ${show(a.coolant)}`); }
   if (a.material !== undefined) {
@@ -108,9 +110,21 @@ export function checkSetup(a, { stock, material, materials, origins }) {
     if (!hit) problems.push(`Material must be one of: ${materials.join(', ')}. ${show(a.material)} is not`); else if (hit !== material) { mat = hit; changes.push(`Material ${material} → ${hit}`); }
   }
   const st = a.stock && typeof a.stock === 'object' ? a.stock : {};
-  for (const [k, v] of Object.entries(st)) {
+  if (st.place !== undefined && Array.isArray(st.fixed) && next.mode !== 'fixed' && st.mode === undefined) st.mode = 'fixed';
+  for (const [k, v] of Object.entries(st).sort((x, y) => (x[0] === 'place') - (y[0] === 'place'))) { // (the size first: the place depends on it)
     if (STOCK[k]) { const n = Number(v); if (v !== '' && v !== null && Number.isFinite(n) && (k === 'top' || n >= 0)) { if (n !== next[k]) changes.push(`${STOCK[k]} ${show(next[k])} → ${show(n)}`); next[k] = n; } else problems.push(`${STOCK[k]} must be a number in mm`); }
     else if (k === 'fixed') { if (Array.isArray(v) && v.length === 3 && v.every(n => Number(n) > 0)) { const f = v.map(Number); if (!same(f, next.fixed)) changes.push(`Stock size ${f.join(' × ')} mm`); next.fixed = f; if (st.mode === undefined && next.mode !== 'fixed') { next.mode = 'fixed'; changes.push('Stock is a fixed size box'); } } else problems.push('Stock size (fixed) must be [X, Y, Z] in mm, all above 0'); }
+    else if (k === 'place') { // where the part sits in a plate of fixed size: "left", "front-left", "center", or { left: mm, front: mm }
+      const free = part ? [next.fixed[0] - part[0], next.fixed[1] - part[1]] : null, at = [next.at?.[0] ?? null, next.at?.[1] ?? null], gap = Number(st.gap) > 0 ? Number(st.gap) : 5;
+      const words = typeof v === 'string' ? v.toLowerCase().split(/[\s,-]+/).filter(Boolean) : null, edges = words ? null : v && typeof v === 'object' ? Object.entries(v) : [];
+      if ((st.mode || next.mode) !== 'fixed' || !free) problems.push('The part can only be placed in stock of a fixed size (mode "fixed")');
+      else if (words ? !words.length || words.some(w => !(w in PLACES)) : !edges.length || edges.some(([e, n]) => !(PLACES[e] < 2) || !Number.isFinite(Number(n)))) problems.push('place must be left, right, front, back or center (or two of them, like "front-left"), or distances like { "left": 10, "front": 5 }');
+      else {
+        const put = (e, g) => { const i = PLACES[e]; if (i === 2) return; const m = Math.max(0, Math.min(g, free[i])); at[i] = e === 'left' || e === 'front' ? m : free[i] - m; };
+        if (words) { if (words.some(w => PLACES[w] === 2)) at[0] = at[1] = null; for (const w of words) put(w, Math.min(gap, free[PLACES[w]] / 2)); } else for (const [e, n] of edges) put(e, Number(n));
+        next.at = at.some(x => x !== null) ? at : null; changes.push(`Part is at ${words ? words.join('-') : edges.map(([e, n]) => `${n} mm from the ${e} edge`).join(', ')} of the stock`);
+      }
+    } else if (k === 'gap') { if (!st.place) problems.push('gap only goes together with place'); }
     else if (k === 'mode') { if (['offset', 'fixed'].includes(v)) { if (v !== next.mode) changes.push(v === 'fixed' ? 'Stock is a fixed size box' : 'Stock is a box around the part'); next.mode = v; } else problems.push('Stock mode must be offset or fixed'); }
     else if (k === 'wcs') { if (origins.includes(v)) { if (v !== next.wcs) changes.push(`Work origin ${next.wcs} → ${v}`); next.wcs = v; } else problems.push(`Work origin (wcs) must be one of: ${origins.join(', ')}`); }
     else if (k === 'wcsOn') { if (['stock', 'part'].includes(v)) { if (v !== (next.wcsOn || 'stock')) changes.push(`Work origin is on the ${v}`); next.wcsOn = v; } else problems.push('wcsOn must be stock or part'); }

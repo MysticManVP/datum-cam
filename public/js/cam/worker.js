@@ -2,13 +2,14 @@
 // Several of these run in parallel (a pool). One of them also tracks the "remaining stock"
 // so later operations can skip air cuts and rest-machine only what is left.
 import { buildHeightmap, cloneGrid, sample, NEG, toolProfile } from './field.js';
-import { runStrategy, resolveParams } from './strategies.js';
+import { runStrategy, resolveParams, wideStock } from './strategies.js';
 import { link, rampDescents, orderPasses, orderLevels, orderGroups, packMoves } from './link.js';
 import { partSummary, refineHoles, detectHoles, flatLevels } from './features.js';
 import { threadForHole } from './threads.js';
 import { exactShapes, uprightHoles, withExactHoles, insideCorners } from './cadfeatures.js';
 import { sideCover, pickSides } from './sides.js';
 import { reachable, endMillChain } from './makeable.js';
+import { sliceAbove, outersOnly, diskPath, boolOp, offsetRaw, areaMM2 } from './slice.js';
 import { cutterLoad } from './load.js';
 import { holderGeom } from '../tools.js';
 
@@ -46,6 +47,14 @@ function withFixtures(H, fixtures, clearance = 3) {
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * g.nx + i; if (g.data[k] < f.ztop) g.data[k] = f.ztop; }
   }
   return g;
+}
+
+// In a much bigger piece of stock only the part and a little beside it matter: a smaller map is faster, and finer
+const LOCAL = new Set(['adaptive', 'adaptive2d', 'pocket', 'contour', 'ramp', 'steepShallow', 'flat', 'drill', 'bore', 'circular', 'tap']);
+function mapArea(type, q, tool, stock, part) {
+  if (!LOCAL.has(type) || (['adaptive', 'adaptive2d', 'pocket', 'contour', 'ramp', 'steepShallow'].includes(type) && !/^around/i.test(q.area || ''))) return stock;
+  const m = 2 * tool.diameter + 5; if (!wideStock(stock, part, m)) return stock;
+  return { ...stock, xmin: Math.max(stock.xmin, part.xmin - m), xmax: Math.min(stock.xmax, part.xmax + m), ymin: Math.max(stock.ymin, part.ymin - m), ymax: Math.min(stock.ymax, part.ymax + m) };
 }
 
 function autoRes(type, tool, q, stock, margin) {
@@ -406,14 +415,22 @@ function stickoutCheck(packed, tool, grids, warn, spindle) {
   return needed;
 }
 
+// mm² below the top of the part and inside its outline, not counting round holes: is there anything to clear besides the outside?
+function insideArea(holes) {
+  const b = model.bounds, shadow = outersOnly(sliceAbove(model.tris, b.zmin + 1e-3)); if (!shadow.length) return 0;
+  const top = sliceAbove(model.tris, b.zmax - 0.05), disks = holes.map(h => diskPath(h.x, h.y, h.diameter / 2 + 0.15, 0.02));
+  const low = boolOp('diff', shadow, [...top, ...disks]); return low.length ? Math.round(areaMM2(offsetRaw(low, -0.3, 0.02))) : 0;
+}
+
 function generate(msg) {
   if (!model) throw new Error('No part loaded');
   const t0 = performance.now();
   const { op, tool, machine, stock, fixtures } = msg;
   const { q, warn } = resolveParams(op.type, op.params || {}, tool, machine || {});
   const margin = tool.diameter / 2 + 3;
-  const res = autoRes(op.type, tool, q, stock, margin);
-  const H = heightmap(stock, margin, res);
+  const mapped = op.params?.patternType && op.params.patternType !== 'none' ? stock : mapArea(op.type, q, tool, stock, model.bounds);
+  const res = autoRes(op.type, tool, q, mapped, margin);
+  const H = heightmap(mapped, margin, res);
   const clear = Number(machine?.fixtureClearance) || 3;
   const Hfix = withFixtures(H, fixtures, clear);
   const topRef = Math.max(stock.zmax, ...(fixtures || []).map(f => f.ztop));
@@ -484,6 +501,7 @@ self.onmessage = (e) => {
       const summary = partSummary(h, model.bounds, msg.stock);
       // exact sizes from the mesh; holes drilled to a tap-drill size are marked with their thread
       summary.holes = recognisedHoles(h).slice(0, 60).map(h => { const t = threadForHole(h.diameter); return t ? { ...h, tapDrillFor: `${t.name}×${t.pitch}` } : h; });
+      summary.insideArea = insideArea(summary.holes);
       if (model.shapes) {
         summary.exactFromCAD = true;
         const r = [...new Set(insideCorners(model.shapes).map(c => c.r))].sort((a, b) => a - b); if (r.length) summary.insideCornerRadii = r.slice(0, 8);
@@ -531,9 +549,12 @@ self.onmessage = (e) => {
         load = r.stats; trace = Float32Array.from(r.trace);
         if (r.caps.some(c => c > 0)) { moves = packMoves(r.moves); caps = Float32Array.from(r.caps); }
       }
-      if (remain) stampMoves(moves, msg.tool);
+      // dry: only try it out (which way of cutting this area is faster?). The stock stays, and the answer says how much would come off over the part (what goes beside it does not matter)
+      let removed = 0;
+      if (remain && msg.dry) { const was = remain.grid.data; remain.grid.data = was.slice(); stampMoves(moves, msg.tool); const now = remain.grid.data; const g = remain.grid, b = model.bounds; for (let j = 0; j < g.ny; j++) { const y = g.y0 + j * g.res; if (y < b.ymin || y > b.ymax) continue; for (let i = 0; i < g.nx; i++) { const x = g.x0 + i * g.res, k = j * g.nx + i; if (x >= b.xmin && x <= b.xmax && was[k] > NEG) removed += was[k] - Math.max(now[k], remain.stock.zmin); } } removed *= remain.grid.res ** 2; remain.grid.data = was; }
+      else if (remain) stampMoves(moves, msg.tool);
       const copy = new Float32Array(moves);
-      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped, caps, load, trace }, [copy.buffer]);
+      self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped, caps, load, trace, removed }, [copy.buffer]);
     }
   } catch (err) {
     self.postMessage({ id: msg.id, ok: false, error: String(err && err.stack || err) });

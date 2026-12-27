@@ -42,6 +42,8 @@ export function cleanOp(op, ops, newId) {
   if (!op || typeof op !== 'object' || !Object.hasOwn(ops, op.type)) return null;
   const allowed = new Set(ops[op.type].params.map(p => p.key)), params = {};
   for (const [k, v] of Object.entries(op.params || {})) if (allowed.has(k)) params[k] = cleanValue(v, k);
+  if (['face', 'adaptive', 'adaptive2d', 'pocket', 'contour', 'ramp', 'steepShallow', 'parallel', 'scallop', 'spiral', 'radial', 'morphedSpiral'].includes(op.type) && !('area' in params)) params.area = 'whole stock'; // the same for this one
+  if (op.type === 'pocket' && !('flatDetect' in params)) params.flatDetect = false; // and this one
   if (op.type === 'contour2d' && !('wallFinish' in params)) params.wallFinish = 'off'; // saved before this setting existed: keep its toolpath
   return {
     id: safeId(op.id) || newId(), type: op.type, name: cleanName(op.name) || ops[op.type].name,
@@ -55,7 +57,7 @@ export function cleanOp(op, ops, newId) {
 const cleanStock = (s, def, origins) => ({
   ...def, mode: oneOf(s?.mode, ['offset', 'fixed'], def.mode),
   side: finite(s?.side, def.side), top: finite(s?.top, def.top), bottom: finite(s?.bottom, def.bottom),
-  fixed: nums(s?.fixed, 3, def.fixed), wcs: oneOf(s?.wcs, origins, def.wcs), ...(s?.wcsOn === 'part' ? { wcsOn: 'part' } : {}),
+  fixed: nums(s?.fixed, 3, def.fixed), at: Array.isArray(s?.at) && s.at.length >= 2 ? s.at.slice(0, 2).map(v => finite(v, null)) : null, sides: Array.isArray(s?.sides) && s.sides.length >= 4 ? s.sides.slice(0, 4).map(v => Math.max(0, finite(v, 0))) : null, wcs: oneOf(s?.wcs, origins, def.wcs), ...(s?.wcsOn === 'part' ? { wcsOn: 'part' } : {}),
 });
 const cleanFixtures = list => (Array.isArray(list) ? list : []).slice(0, 50).map(f => ({
   kind: f?.kind === 'keep-out' ? 'keep-out' : 'clamp', name: cleanName(f?.name, 40) || 'Clamp', enabled: f?.enabled !== false,
@@ -67,6 +69,8 @@ const WORK_OFFSETS = ['G54', 'G55', 'G56', 'G57', 'G58', 'G59'];
 const cleanSide = s => s && typeof s === 'object' ? { id: oneOf(s.id, ['top', 'bottom', 'front', 'back', 'left', 'right'], 'top'), order: Math.max(0, Math.min(5, Math.round(finite(s.order, 0)))), of: Math.max(1, Math.min(6, Math.round(finite(s.of, 1)))), opposite: !!s.opposite, floor: finite(s.floor, null), note: cleanName(s.note, 900) } : null;
 
 // A saved project (localStorage or a project / bundle file). ctx: { ops, newId, defaultStock, origins }
+// What the user decided for the whole job: the only cutters that may be used, and an order that is kept
+export const cleanRules = r => ({ tools: Array.isArray(r?.tools) && r.tools.length ? r.tools.map(safeId).filter(Boolean).slice(0, 300) : null, spotLast: r?.spotLast === true, keepOrder: r?.keepOrder === true });
 export function cleanProject(p, { ops, newId, defaultStock, origins }) {
   if (!p || typeof p !== 'object') return null;
   const stock = cleanStock(p.stock, defaultStock, origins);
@@ -77,7 +81,7 @@ export function cleanProject(p, { ops, newId, defaultStock, origins }) {
     chat: (Array.isArray(p.chat) ? p.chat : []).slice(-60).map(m => ({ role: oneOf(m?.role, ['ai', 'user', 'sys'], 'sys'), text: cleanName(m?.text, 8000), ...(m?.extra ? { extra: cleanCode(m.extra).slice(0, 4000) } : {}) })),
     part: p.part && typeof p.part === 'object' ? { name: cleanName(p.part.name, 200), units: oneOf(p.part.units, ['mm', 'cm', 'm', 'inch'], 'mm'),
       upAxis: oneOf(p.part.upAxis, ['Z', 'Y'], 'Z'), rotation: nums(p.part.rotation, 3, [0, 0, 0]) } : null,
-    activeSetup: safeId(p.activeSetup),
+    activeSetup: safeId(p.activeSetup), rules: cleanRules(p.rules),
   };
   if (Array.isArray(p.setups)) out.setups = p.setups.slice(0, 20).map(su => ({
     id: safeId(su?.id) || newId(), name: cleanName(su?.name, 60) || 'Setup', workOffset: oneOf(su?.workOffset, WORK_OFFSETS, 'G54'),

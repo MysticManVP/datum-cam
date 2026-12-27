@@ -9,7 +9,7 @@ import { StockView, SimClient, COMPARE_LEGEND } from './sim.js';
 import { Timeline } from './cam/stockcore.js';
 import { requireComplete, inspectMotion, travelCheck } from './checks.js';
 import { threadForHole } from './cam/threads.js';
-import { COOLANTS, cleanMachinePrefs, cleanProject, cleanTool, cleanTools, cleanName, cleanFeeds, isRawCode, countRawCode } from './sanitize.js';
+import { cleanRules, COOLANTS, cleanMachinePrefs, cleanProject, cleanTool, cleanTools, cleanName, cleanFeeds, isRawCode, countRawCode } from './sanitize.js';
 import { compareInstruction, PLAN_NAMES, validTrial, metrics, repairTarget, validateRepair, revision, chooseTrial, brief } from './strategylab.js';
 import { scoreOf, leftoverIssues, allowedActions, checkPlan } from './planfix.js';
 import { ProjectPanel, cleanIndex, isOpen, drawThumb } from './projectpanel.js';
@@ -19,6 +19,9 @@ import { wantsNewTool, toolRows, toolsToAdd, TOOL_FIELDS } from './toolimport.js
 import { checkPart, shopping, VERDICTS } from './partcheck.js';
 import { autoPlan, suggestTools } from './autoplan.js';
 import { SIDES } from './cam/sides.js';
+import { tidyPlan, isWide, cutsOutside } from './plantidy.js';
+import { parseLen, stockAround, marginsOf, freeRoom, anchorAt, anchorOf, placeFixture, viseJaws, PRESETS } from './setupgeo.js';
+import { SetupEditor } from './setupedit.js';
 import { loadNote } from './cam/load.js';
 import * as learn from './learn.js';
 import { stockReplay } from './replay.js';
@@ -27,7 +30,7 @@ import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machin
 import { icon } from './icons.js';
 import * as store from './store.js';
 import * as nc from './ncsender.js';
-import { smartOrder, findThinWalls, toolChanges } from './order.js';
+import { smartOrder, findThinWalls, toolChanges, wantsSpotLast } from './order.js';
 import { initUpdater } from './updater.js';
 import { buildMachine, normalizeSpec, specFromNumbers, envelopeOf, gantryClearanceIssue } from './machinemodel.js';
 import { buildCadRig, machineNumbers, setTravel, spindleShape, validCadConfig } from './machinecad.js';
@@ -35,7 +38,7 @@ import { openWizard, isWizardFile } from './machinewizard.js';
 import * as postMod from './post.js';
 import { perTool, operationFiles, runSheet, slug, toolSlug } from './fileset.js';
 import { TEMPLATE_FORMAT, findMatchingTool, resetPartParams, makeTemplate, validateTemplate } from './templates.js';
-import { sliceAbove, offsetRegion, SCALE as SLICE_SCALE } from './cam/slice.js';
+import { sliceAbove, offsetRegion, outersOnly, toMM, SCALE as SLICE_SCALE } from './cam/slice.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -57,6 +60,7 @@ const state = {
   cutLog: {},
   learn: learn.freshLearn(),
   fixtures: [],
+  rules: { tools: null, spotLast: false, keepOrder: false },
   part: null,
   stock: { mode: 'offset', side: 2, top: 1, bottom: 0, fixed: [100, 100, 25], wcs: 'top-front-left' },
   material: 'Aluminum 6061',
@@ -70,6 +74,7 @@ const state = {
   models: { claude: '', codex: '', gemini: '' },
   theme: 'auto',
 };
+let setupEdit = null;    // dragging the part and clamps (setupedit.js); made below, once the viewer is there
 let machineRaw = null;   // THREE.Object3D as imported
 let machineStats = null; // bbox stats in display frame
 let machineCad = null;   // shapes and part tree of a machine added with the wizard (machinecad.js)
@@ -77,6 +82,14 @@ let wizard = null;       // the open Add Machine wizard
 
 const viewer = new Viewer($('#viewport'));
 const markers = new THREE.Group(); viewer.setupGroup.add(markers);
+queueMicrotask(() => { setupEdit = new SetupEditor({
+  viewer, stock: () => state.stock, bounds: () => state.part?.bounds || null, fixtures: () => state.fixtures || (state.fixtures = []), gap: () => Number(state.settings.edgeGap ?? 5),
+  canEdit: () => !!state.part && state.selected === 'setup' && !sim && !state.picking && !movePartOn && $('#modalBack').classList.contains('hidden') && !document.querySelector('.aitask'),
+  cutter: () => cutterNow(), clearance: () => Number(state.settings.fixtureClearance) || 3,
+  select: () => renderProps(), live: () => { refreshScene(); liveSetup(); },
+  done: what => { if (what === 'part') setupChanged(true); else if (what === 'nudge') fixturesChanged(false); else fixturesChanged(true); },
+  add: f => state.fixtures.push({ kind: 'keep-out', name: newName('keep-out'), ...f, h: 0 }),
+}); });
 
 // ------------------------------------------------------------------ worker pool
 // Several toolpath workers run in parallel; worker 0 also keeps the "remaining stock" map.
@@ -138,13 +151,7 @@ const opById = id => state.ops.find(o => o.id === id);
 
 function stockBox() {
   if (!state.part) return null;
-  const b = state.part.bounds, s = state.stock;
-  if (s.mode === 'fixed') {
-    const [w, l, h] = s.fixed.map(Number);
-    const cx = (b.xmin + b.xmax) / 2, cy = (b.ymin + b.ymax) / 2, zmax = b.zmax + Number(s.top);
-    return { xmin: cx - w / 2, xmax: cx + w / 2, ymin: cy - l / 2, ymax: cy + l / 2, zmin: zmax - h, zmax };
-  }
-  return { xmin: b.xmin - s.side, ymin: b.ymin - s.side, zmin: b.zmin - s.bottom, xmax: b.xmax + +s.side, ymax: b.ymax + +s.side, zmax: b.zmax + +s.top };
+  return stockAround(state.part.bounds, state.stock);
 }
 // The corner or centre can be one of the stock or of the finished part. Up and down it is always the stock's surface or the
 // table: that is what can be touched off on, and the part's own top may still be inside the material.
@@ -201,21 +208,29 @@ const GLOBAL_KEYS = ['provider', 'machine', 'tools', 'post', 'view', 'models', '
 const reports = new Map();   // setup id -> result of the last whole-job simulation, trusted only while its stamp matches
 const histories = new Map(); // project id -> { past, future, current } saved edits for undo / redo
 let planTools = null;        // ids of the cutters picked for the plan being made; null = the whole library
+// The cutters this job may use: those of the plan being made, else the ones the user picked for the job, else all (null)
+function pickedTools() {
+  if (planTools) return planTools;
+  const ids = (state.rules?.tools || []).filter(id => state.tools.some(t => t.id === id)); return ids.length ? Object.assign(new Set(ids), { strict: true }) : null;
+}
+// "use T3" lets the assistant use T3, also when it was not picked
+const namedTools = text => { const n = [...String(text).matchAll(/\bT(?:ool)?\s*#?(\d{1,3})\b/gi)].map(m => Number(m[1])); return state.tools.filter(t => n.includes(t.number)).map(t => t.id); };
 let planInProgress = false;  // Strategy Lab is swapping in trial operations: nothing is saved meanwhile
 let restoringHistory = false;
-const PER_PROJECT = ['part', 'stock', 'material', 'ops', 'selected', 'chat', 'summary', 'lastPlan', 'fixtures', 'placement', 'setups', 'activeSetup'];
+const NO_RULES = () => ({ tools: null, spotLast: false, keepOrder: false }); // what the user decided for the whole job (cleanRules in sanitize.js)
+const PER_PROJECT = ['rules', 'part', 'stock', 'material', 'ops', 'selected', 'chat', 'summary', 'lastPlan', 'fixtures', 'placement', 'setups', 'activeSetup'];
 const DEFAULT_STOCK = () => ({ mode: 'offset', side: 2, top: 1, bottom: 0, fixed: [100, 100, 25], wcs: 'top-front-left' });
 const projects = { list: [], folders: [], active: null }; // list: every project; the ones with open !== false have a tab
 const runtime = new Map();            // live state of projects opened this session → instant switching
 const partKey = id => `part:${id}`;
 const activeProject = () => projects.list.find(p => p.id === projects.active);
-const freshProject = () => ({ part: null, stock: DEFAULT_STOCK(), material: state.material || 'Aluminum 6061', ops: [], selected: 'setup', chat: [], summary: null, lastPlan: null, fixtures: [], placement: null, setups: [], activeSetup: null });
+const freshProject = () => ({ rules: NO_RULES(), part: null, stock: DEFAULT_STOCK(), material: state.material || 'Aluminum 6061', ops: [], selected: 'setup', chat: [], summary: null, lastPlan: null, fixtures: [], placement: null, setups: [], activeSetup: null });
 
 const serializeOp = op => ({ id: op.id, type: op.type, name: op.name, toolId: op.toolId, params: op.params, feeds: op.feeds, feedsAuto: op.feedsAuto, coolantOwn: !!op.coolantOwn, visible: op.visible, reason: op.reason });
 function serializeProject() {
   snapshotActive();
   return {
-    stock: state.stock, material: state.material, chat: state.chat.slice(-60), fixtures: state.fixtures, placement: state.placement,
+    rules: state.rules, stock: state.stock, material: state.material, chat: state.chat.slice(-60), fixtures: state.fixtures, placement: state.placement,
     ops: state.ops.map(serializeOp),
     part: state.part ? { name: state.part.name, units: state.part.units, upAxis: state.part.upAxis, rotation: state.part.rotation } : null,
     // top-level stock/fixtures/placement/ops/part.rotation above always mirror the active setup (older versions read those)
@@ -270,7 +285,7 @@ async function restore() {
 async function switchProject(id) {
   if (id === projects.active) return;
   learnFromEdits();
-  stopSim(); stopPick(); closeMenus(); if (movePartOn) setMovePart(false);
+  stopSim(); stopPick(); closeMenus(); if (movePartOn) setMovePart(false); setupEdit?.reset();
   if (projects.active && projects.list.some(p => p.id === projects.active)) {
     persist();
     const snap = {}; for (const k of PER_PROJECT) snap[k] = state[k];
@@ -293,6 +308,7 @@ async function switchProject(id) {
     if (saved) {
       state.stock = { ...DEFAULT_STOCK(), ...(saved.stock || {}) };
       if (saved.material) state.material = saved.material;
+      state.rules = cleanRules(saved.rules);
       state.chat = saved.chat || [];
       state.fixtures = saved.fixtures || [];
       state.placement = Array.isArray(saved.placement) ? saved.placement : (Array.isArray(state.machine.placement) ? [...state.machine.placement] : null); // older projects: the old global stock position
@@ -431,7 +447,7 @@ function nextSetupName() { let n = state.setups.length + 1; while (state.setups.
 async function switchSetup(id, { regen = true } = {}) {
   const target = state.setups.find(s => s.id === id);
   if (!target || id === state.activeSetup) return;
-  stopSim(); stopPick(); closeMenus(); if (movePartOn) setMovePart(false);
+  stopSim(); stopPick(); closeMenus(); if (movePartOn) setMovePart(false); setupEdit?.reset();
   snapshotActive();
   for (const op of state.ops) viewer.removeToolpath(op.id);
   state.activeSetup = id;
@@ -748,6 +764,7 @@ function renderTree() {
 function select(id) {
   state.selected = id;
   if (movePartOn && id !== 'setup') setMovePart(false);
+  if (id !== 'setup') setupEdit?.reset();
   if (state.picking && state.picking.opId !== id) stopPick();
   viewer.highlight(opById(id) ? id : null);
   const op = opById(id);
@@ -881,35 +898,73 @@ function invalidate(op) {
   if (op.moves) op._t = setTimeout(() => generateOp(op), 350); // live regenerate like Fusion's "OK"
 }
 
+const lenIn = (id, v, extra = '') => `<div class="unit"><input id="${id}" value="${esc(v === null || v === undefined ? '' : posFmt(v))}" inputmode="text" title="In mm. You can also type 12 in or 1/2&quot;" ${extra}/><span>mm</span></div>`;
+// The outline of the part from above, for the map (worked out once per part)
+let outlineOf = { v: -1, loops: null };
+function partOutline() {
+  if (outlineOf.v !== modelVersion) { let loops = null; try { const g = state.part.geometry.attributes.position.array; loops = sliceAbove(g, state.part.bounds.zmin + 1e-3).map(toMM).filter(l => l.length > 2); if (loops.reduce((n, l) => n + l.length, 0) > 6000) loops = null; } catch { /* the box will do */ } outlineOf = { v: modelVersion, loops }; }
+  return outlineOf.loops;
+}
+const fitNote = () => {
+  const s = state.stock, b = state.part?.bounds; if (!b || s.mode !== 'fixed') return '';
+  const [fx, fy] = freeRoom(b, s), h = Number(s.fixed[2]) - (b.zmax - b.zmin) - (Number(s.top) || 0), out = [];
+  if (fx < -0.01 || fy < -0.01) { const turned = s.fixed[0] - (b.ymax - b.ymin) >= 0 && s.fixed[1] - (b.xmax - b.xmin) >= 0; out.push(`The part is ${[fx < -0.01 ? `${posFmt(-fx)} mm too long in X` : '', fy < -0.01 ? `${posFmt(-fy)} mm too long in Y` : ''].filter(Boolean).join(' and ')} for this stock.${turned ? ' It fits when you turn it 90°.' : ''}`); }
+  if (h < -0.01) out.push(`The stock is ${posFmt(-h)} mm too thin.`);
+  return out.join(' ');
+};
+const stockSection = () => {
+  const s = state.stock, b = state.part?.bounds, m = stockMargins(), fixed = s.mode === 'fixed', where = fixed && b ? anchorOf(b, s) : null, below = m ? b.zmin - stockBox().zmin : 0, gap = Number(state.settings.edgeGap ?? 5), note = fitNote();
+  return `<div class="box"><h4>STOCK</h4>
+    <div class="seg wide-seg" role="group" aria-label="Stock"><button type="button" data-mode="fixed" class="${fixed ? 'on' : ''}" aria-pressed="${fixed}">My plate or block</button><button type="button" data-mode="offset" class="${fixed ? '' : 'on'}" aria-pressed="${!fixed}">A bit around the part</button></div>
+    ${fixed ? `<div class="dims"><label>X${lenIn('sW', s.fixed[0])}</label><label>Y${lenIn('sL', s.fixed[1])}</label><label>Thick${lenIn('sH', s.fixed[2])}</label><button class="ghost" id="sSwap" title="Turn the stock 90° (swap X and Y)">${icon('flip', 15)}</button></div>`
+      : Array.isArray(s.sides) ? `<div class="dims four">${['Left', 'Right', 'Front', 'Back'].map((n, i) => `<label>${n}${lenIn('sS' + i, s.sides[i])}</label>`).join('')}</div><button class="ghost link" id="sSame">The same on every side</button>`
+        : `<div class="dims"><label>Every side${lenIn('sSide', s.side)}</label><button class="ghost link" id="sDiff">Different per side</button></div>`}
+    ${b ? `<div class="dims"><label>Above the part${lenIn('sTop', s.top)}</label><label>Below the part${lenIn('sBot', below)}</label></div>` : ''}
+    ${b ? `<div id="plateMap" class="plate-host"></div>` : ''}
+    ${fixed && b ? `<div class="where"><div class="nine" role="group" aria-label="Where the part sits in the stock">${['back', 'center', 'front'].map(y => ['left', 'center', 'right'].map(x => `<button type="button" data-at="${x},${y}" class="${where[0] === x && where[1] === y ? 'on' : ''}" title="${[y === 'center' ? '' : y, x === 'center' ? '' : x].filter(Boolean).join(' ') || 'middle'}" aria-label="${[y, x].join(' ')}"></button>`).join('')).join('')}</div>
+      <div class="where-r"><b>Part in the stock</b><small>Click a spot, drag the part on the map, or type the distances.</small><label class="gap">Kept from the edge${lenIn('sGap', gap)}</label></div></div>
+      <div class="dims four">${['left', 'right', 'front', 'back'].map(k => `<label>${k[0].toUpperCase() + k.slice(1)}${lenIn('m_' + k, m[k], `data-m="${k}"`)}</label>`).join('')}</div>
+      <div class="row-btns"><button id="partDrag" class="${setupEdit?.partMode ? 'primary' : ''}" aria-pressed="${!!setupEdit?.partMode}">${icon('pick', 14)}Drag in 3D</button><button id="partTurn">${icon('flip', 14)}Turn part 90°</button></div>` : ''}
+    <p class="bad-txt fit-note" id="fitNote" ${note ? '' : 'hidden'}>${esc(note)}</p></div>`;
+};
+const fixtureSection = () => {
+  const list = state.fixtures || [], sel = setupEdit?.sel ?? null, zone = f => f.kind === 'keep-out';
+  return `<div class="box"><h4>CLAMPS AND KEEP-OUT ZONES</h4>
+    <div class="row-btns">${Object.entries(PRESETS).map(([k, p]) => `<button data-add="${k}">${icon('plus', 13)}${p.label}</button>`).join('')}<button data-add="vise">${icon('plus', 13)}Vise</button><button id="fxDraw" class="${setupEdit?.draw ? 'primary' : ''}" title="Then drag a rectangle on the stock in the 3D view">${icon('edit', 13)}Draw keep-out</button></div>
+    ${list.map((f, i) => { const c = setupEdit?.clash(f); return `<div class="fx-card ${i === sel ? 'sel' : ''} ${f.enabled === false ? 'off' : ''}"><div class="fx-top" data-fxsel="${i}"><i class="fx-dot ${zone(f) ? 'zone' : ''}"></i><input data-fx="${i}" data-k="name" value="${esc(f.name)}" aria-label="Name" />
+        <span class="fx-clash ${c ? 'bad-txt' : ''}" data-clash="${i}">${c === 'part' ? 'on the part' : c ? 'in the way' : ''}</span><button class="ghost" data-fxeye="${i}" title="${f.enabled === false ? 'Use it again' : 'Switch it off'}">${icon(f.enabled === false ? 'eyeOff' : 'eye', 14)}</button><button class="ghost" data-fxcopy="${i}" title="Copy (Ctrl + D)">${icon('copy', 14)}</button><button class="ghost" data-fxdel="${i}" title="Remove (Delete)">${icon('trash', 14)}</button></div>
+      ${i === sel ? `<div class="dims five">${['x', 'y', 'w', 'l', ...(zone(f) ? [] : ['h'])].map(k => `<label>${{ x: 'X', y: 'Y', w: 'Width', l: 'Depth', h: 'Height' }[k]}<input data-fx="${i}" data-k="${k}" value="${esc(posFmt(+f[k]))}" /></label>`).join('')}</div>
+        <div class="row-btns"><button class="ghost link" data-fxturn="${i}">Turn 90°</button><button class="ghost link" data-fxkind="${i}">Make it a ${zone(f) ? 'clamp' : 'keep-out zone'}</button></div>` : ''}</div>`; }).join('') || '<p class="muted-p" style="margin-top:8px">None yet. Add a clamp and drag it where it really sits: every toolpath stays clear of it.</p>'}
+    ${list.length ? '<p class="muted-p" style="margin:8px 0 0">Drag them in the 3D view or on the map. Pull the white dots to change the size. Arrow keys move by 1 mm, and Shift gives finer steps.</p>' : ''}</div>`;
+};
+const jobToolsSection = () => {
+  const t = pickedTools(), r = state.rules, line = [t ? `Only ${[...t].map(id => toolById(id)).filter(Boolean).map(x => `T${x.number}`).join(', ')}` : 'Any tool in your library', r.spotLast ? 'spotting last' : '', r.keepOrder ? 'your own order' : ''].filter(Boolean).join(' · ');
+  return `<div class="box job-rules"><h4>RULES FOR THIS JOB</h4><div class="stat"><span>${esc(line)}</span>${t || r.spotLast || r.keepOrder ? '<button class="ghost link" id="rulesClear">Clear</button>' : ''}</div></div>`;
+};
+// Numbers that change while something is dragged; the panel itself is drawn again when the mouse is let go
+function liveSetup() {
+  const m = stockMargins(), put = (el, v) => { if (el && document.activeElement !== el) el.value = posFmt(v); };
+  if (m) for (const k of Object.keys(m)) put($('#m_' + k), m[k]);
+  document.querySelectorAll('[data-fx]').forEach(el => { const f = state.fixtures[+el.dataset.fx], k = el.dataset.k; if (f && k !== 'name') put(el, +f[k]); });
+  document.querySelectorAll('[data-clash]').forEach(el => { const f = state.fixtures[+el.dataset.clash], c = f && setupEdit.clash(f); el.textContent = c === 'part' ? 'on the part' : c ? 'in the way' : ''; el.classList.toggle('bad-txt', !!c); });
+  setupEdit.redrawMap?.();
+}
 function renderSetupProps(P) {
-  const s = state.stock, b = state.part?.bounds, sb = stockBox();
+  const s = state.stock, b = state.part?.bounds, sb = stockBox(), scroll = P.querySelector('.props-body')?.scrollTop || 0;
   const sum = state.summary;
-  P.innerHTML = `<div class="panel-head">SETUP</div><div class="props-body">
-    <div class="fields" style="margin-top:6px">
-      <label>Material</label><select id="sMat">${Object.keys(MATERIALS).map(m => `<option ${m === state.material ? 'selected' : ''}>${m}</option>`).join('')}</select>
-      <label>Stock mode</label><select id="sMode"><option value="offset" ${s.mode === 'offset' ? 'selected' : ''}>Relative size box</option><option value="fixed" ${s.mode === 'fixed' ? 'selected' : ''}>Fixed size box</option></select>
-      ${s.mode === 'offset' ? `
-      <label>Side offset</label><div class="unit"><input id="sSide" value="${esc(s.side)}" /><span>mm</span></div>
-      <label>Top offset</label><div class="unit"><input id="sTop" value="${esc(s.top)}" /><span>mm</span></div>
-      <label>Bottom offset</label><div class="unit"><input id="sBot" value="${esc(s.bottom)}" /><span>mm</span></div>` : `
-      <label>Width (X)</label><div class="unit"><input id="sW" value="${esc(s.fixed[0])}" /><span>mm</span></div>
-      <label>Depth (Y)</label><div class="unit"><input id="sL" value="${esc(s.fixed[1])}" /><span>mm</span></div>
-      <label>Height (Z)</label><div class="unit"><input id="sH" value="${esc(s.fixed[2])}" /><span>mm</span></div>
-      <label>Top offset</label><div class="unit"><input id="sTop" value="${esc(s.top)}" /><span>mm</span></div>`}
-      <label>Work offset<small>Which G54–G59 this setup uses</small></label><select id="sOffset">${WORK_OFFSETS.map(w => `<option ${w === (activeSetup()?.workOffset || 'G54') ? 'selected' : ''}>${w}</option>`).join('')}</select>
-      <label>Coolant<small>For every operation without its own</small></label><select id="sCool"><option value="">As the machine (${esc(state.machine.coolant || 'off')})</option>${COOLANTS.map(c => `<option value="${c}" ${c === activeSetup()?.coolant ? 'selected' : ''}>${COOLANT_NAMES[c]}</option>`).join('')}</select>
+  P.innerHTML = `<div class="panel-head">SETUP</div><div class="props-body setup-body">
+    <div class="fields" style="margin-top:6px"><label>Material</label><select id="sMat">${Object.keys(MATERIALS).map(m => `<option ${m === state.material ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+    ${stockSection()}
+    ${state.part ? fixtureSection() : ''}
+    ${state.part ? jobToolsSection() : ''}
+    <div class="box"><h4>ZERO POINT</h4><div class="fields" style="padding:0">
       <label>Work origin is on<small>${onPart() ? 'Zero where that corner of the finished part should be' : 'Zero on a corner or the centre of the stock'}</small></label>${originToggle()}
       <label>Work origin</label><div style="display:flex;gap:4px"><select id="sWcs" style="flex:1;min-width:0">${Object.keys(ZERO_SPOTS).map(w => `<option value="${w}" ${w === s.wcs ? 'selected' : ''}>${ZERO_SPOTS[w].label}</option>`).join('')}</select><button id="zeroBtn" title="Zero-point wizard">${icon('pick', 14)}</button></div>
+      <label>Work offset<small>Which G54–G59 this setup uses</small></label><select id="sOffset">${WORK_OFFSETS.map(w => `<option ${w === (activeSetup()?.workOffset || 'G54') ? 'selected' : ''}>${w}</option>`).join('')}</select>
+      <label>Coolant<small>For every operation without its own</small></label><select id="sCool"><option value="">As the machine (${esc(state.machine.coolant || 'off')})</option>${COOLANTS.map(c => `<option value="${c}" ${c === activeSetup()?.coolant ? 'selected' : ''}>${COOLANT_NAMES[c]}</option>`).join('')}</select>
       ${state.part ? `<label>Real stock thickness<small>Measured — updates every operation</small></label><div style="display:flex;gap:4px"><div class="unit" style="flex:1"><input id="sThk" value="${stockThickness().toFixed(2)}" /><span>mm</span></div><button id="sThkGo" title="Apply and regenerate">${icon('check', 14)}</button></div>` : ''}
-    </div>
+    </div></div>
     ${positionBoxHtml()}
-    ${state.part ? `<div class="box"><h4>CLAMPS &amp; KEEP-OUT ZONES</h4>
-      ${(state.fixtures || []).map((fx, i) => `<div class="fx-row">
-        <select data-fx="${i}" data-k="kind"><option value="clamp" ${fx.kind !== 'keep-out' ? 'selected' : ''}>Clamp</option><option value="keep-out" ${fx.kind === 'keep-out' ? 'selected' : ''}>Keep out</option></select>
-        ${['x', 'y', 'w', 'l', 'h'].map(k => `<label class="fx-f"><span>${{ x: 'X', y: 'Y', w: 'W', l: 'L', h: 'H' }[k]}</span><input data-fx="${i}" data-k="${k}" value="${esc(fx[k])}" ${k === 'h' && fx.kind === 'keep-out' ? 'disabled' : ''} /></label>`).join('')}
-        <button class="ghost" data-fxdel="${i}" title="Remove">${icon('trash', 13)}</button></div>`).join('') || '<p class="muted-p">None. Clamps and keep-out zones are avoided by every toolpath and checked in simulation.</p>'}
-      <div style="display:flex;gap:6px;margin-top:6px"><button id="fxAdd">${icon('plus', 14)}Clamp</button><button id="fxAddK">${icon('plus', 14)}Keep-out zone</button></div>
-      <p class="muted-p" style="margin:6px 0 0">X/Y from the stock’s front-left corner, W/L size, H height above the stock top (mm).</p></div>` : ''}
     ${state.part ? `<div class="box"><h4>PART · ${esc(state.part.name)}</h4>
       <div class="stat"><span>Size</span><span>${(b.xmax - b.xmin).toFixed(2)} × ${(b.ymax - b.ymin).toFixed(2)} × ${(b.zmax - b.zmin).toFixed(2)} mm</span></div>
       <div class="stat"><span>Stock</span><span>${(sb.xmax - sb.xmin).toFixed(2)} × ${(sb.ymax - sb.ymin).toFixed(2)} × ${(sb.zmax - sb.zmin).toFixed(2)} mm</span></div>
@@ -930,11 +985,41 @@ function renderSetupProps(P) {
   </div>
   ${(() => { const t = totalTime(), all = state.setups?.length > 1 ? allSetupsTime() : null; return t.ops || all?.any ? `<div class="box" style="margin:0 14px 10px"><h4>PROGRAM</h4><div class="stat"><span>${all ? 'This setup' : 'Total cycle time'}</span><b class="ct">${t.ops ? fmtTime(t.seconds) : '—'}</b></div>${all ? `<div class="stat"><span>All setups</span><b class="ct">${Math.round(all.seconds / 60)} min</b></div>${all.per.map(x => `<div class="stat"><span>${esc(x.su.name)}</span><span>${x.seconds == null ? '—' : fmtTime(x.seconds)}</span></div>`).join('')}` : ''}<div class="stat"><span>Operations</span><span>${t.ops}</span></div><div class="stat"><span>Tool changes</span><span>${t.toolChanges}</span></div><button id="simAllBtn" style="margin-top:8px;width:100%;justify-content:center">${icon('simulate', 15)}Simulate all</button></div>` : ''; })()}
   <div class="props-actions"><button class="primary" id="planBtn">${icon('ai', 15)}Generate AI toolpaths</button>${state.part ? `<button class="danger-ghost" id="clearBtn" title="Delete this setup">${icon('trash', 15)}</button>` : ''}</div>`;
-  const on = (id, fn) => { const el = P.querySelector(id); if (el) el.onchange = () => { fn(el.value); setupChanged(); }; };
+  P.querySelector('.props-body').scrollTop = scroll;
+  // a length: mm, inches or a fraction. What can't be read puts the old value back
+  const len = (id, fn, min = 0) => { const el = P.querySelector(id); if (el) el.onchange = () => { const v = parseLen(el.value); if (v === null || v < min) { toast(v === null ? 'Type a size like 25, 12 in or 1/2"' : `It has to be at least ${min} mm`, 'warn'); return renderProps(); } fn(v); setupChanged(true); }; };
+  const on = (id, fn) => { const el = P.querySelector(id); if (el) el.onchange = () => { fn(el.value); setupChanged(true); }; };
   on('#sMat', v => { state.material = v; });
-  on('#sMode', v => { s.mode = v; });
-  on('#sSide', v => { s.side = Number(v) || 0; }); on('#sTop', v => { s.top = Number(v) || 0; }); on('#sBot', v => { s.bottom = Number(v) || 0; });
-  on('#sW', v => { s.fixed[0] = Number(v); }); on('#sL', v => { s.fixed[1] = Number(v); }); on('#sH', v => { s.fixed[2] = Number(v); });
+  P.querySelectorAll('[data-mode]').forEach(x => x.onclick = () => {
+    if (s.mode === x.dataset.mode) return;
+    if (x.dataset.mode === 'fixed' && sb && b) { s.fixed = [sb.xmax - sb.xmin, sb.ymax - sb.ymin, sb.zmax - sb.zmin].map(v => +v.toFixed(2)); const m = stockMargins(); s.at = [m.left, m.front]; } // starts as what is there now
+    s.mode = x.dataset.mode; setupChanged(true);
+  });
+  len('#sSide', v => { s.side = v; }); for (const i of [0, 1, 2, 3]) len('#sS' + i, v => { s.sides[i] = v; });
+  const act = (id, fn) => { const el = P.querySelector(id); if (el) el.onclick = fn; };
+  act('#sDiff', () => { s.sides = [0, 0, 0, 0].fill(Number(s.side) || 0); renderProps(); }); act('#sSame', () => { s.side = Math.max(...s.sides); s.sides = null; setupChanged(true); });
+  const size = (id, i) => len(id, v => { const w = i < 2 && b ? anchorOf(b, s)[i] : null, m = stockMargins(); s.fixed[i] = v; if (i < 2 && s.at && b) { const free = freeRoom(b, s)[i], hi = i ? m?.back : m?.right; s.at = s.at.map((a, k) => k !== i ? a : w === 'center' || free < 0 ? null : w === 'right' || w === 'back' ? Math.max(0, free - hi) : Math.min(a ?? free / 2, free)); if (s.at.every(a => a === null)) s.at = null; } }, 0.1);
+  size('#sW', 0); size('#sL', 1); size('#sH', 2);
+  act('#sSwap', () => { s.fixed = [s.fixed[1], s.fixed[0], s.fixed[2]]; s.at = null; setupChanged(true); });
+  len('#sTop', v => { s.top = v; }, -1e6); len('#sBot', v => { if (s.mode === 'fixed') s.top = +(s.fixed[2] - (b.zmax - b.zmin) - v).toFixed(3); else s.bottom = v; });
+  len('#sGap', v => { state.settings.edgeGap = v; if (b) { const w = anchorOf(b, s); if (w.some(x => x !== 'center')) s.at = anchorAt(b, s, ...w, v); } });
+  P.querySelectorAll('[data-at]').forEach(x => x.onclick = () => { s.at = anchorAt(b, s, ...x.dataset.at.split(','), Number(state.settings.edgeGap ?? 5)); setupChanged(true); });
+  P.querySelectorAll('[data-m]').forEach(el => el.onchange = () => {
+    const v = parseLen(el.value); if (v === null) return renderProps();
+    const k = el.dataset.m, i = k === 'left' || k === 'right' ? 0 : 1, free = freeRoom(b, s), at = [s.at?.[0] ?? free[0] / 2, s.at?.[1] ?? free[1] / 2]; at[i] = k === 'left' || k === 'front' ? v : free[i] - v;
+    if (at[i] < 0 || at[i] > free[i] + 1e-6) toast(`There is only ${posFmt(Math.max(0, free[i]))} mm of room in ${i ? 'Y' : 'X'}`, 'warn'); at[i] = Math.max(0, Math.min(Math.max(0, free[i]), at[i])); s.at = at; setupChanged(true);
+  });
+  act('#partDrag', () => { const on = !setupEdit.partMode; if (movePartOn) setMovePart(false); setupEdit.draw = false; setupEdit.partMode = on; renderProps(); });
+  act('#partTurn', () => { const r = [...state.part.rotation]; r[2] = (r[2] + 90) % 360; reorientPart({ rotation: r }); });
+  act('#rulesClear', () => { state.rules = NO_RULES(); persistSoon(); renderProps(); });
+  const map = P.querySelector('#plateMap'); if (map) setupEdit.bindMap(map, partOutline());
+  P.querySelectorAll('[data-add]').forEach(x => x.onclick = () => addFixture(x.dataset.add));
+  act('#fxDraw', () => { if (movePartOn) setMovePart(false); setupEdit.partMode = false; setupEdit.draw = !setupEdit.draw; renderProps(); if (setupEdit.draw) toast('Drag a rectangle on the stock in the 3D view'); });
+  P.querySelectorAll('[data-fxsel]').forEach(x => x.onclick = e => { if (!e.target.closest('input, button')) setupEdit.pick(setupEdit.sel === +x.dataset.fxsel ? null : +x.dataset.fxsel); });
+  P.querySelectorAll('[data-fxeye]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxeye]; f.enabled = f.enabled === false; fixturesChanged(true); });
+  P.querySelectorAll('[data-fxcopy]').forEach(x => x.onclick = () => setupEdit.copy(+x.dataset.fxcopy));
+  P.querySelectorAll('[data-fxturn]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxturn], cx = +f.x + f.w / 2, cy = +f.y + f.l / 2; [f.w, f.l] = [f.l, f.w]; f.x = +(cx - f.w / 2).toFixed(2); f.y = +(cy - f.l / 2).toFixed(2); fixturesChanged(true); });
+  P.querySelectorAll('[data-fxkind]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxkind]; f.kind = f.kind === 'keep-out' ? 'clamp' : 'keep-out'; if (f.kind === 'clamp' && !(f.h > 0)) f.h = 12; fixturesChanged(true); });
   on('#sWcs', v => { s.wcs = v; });
   bindOriginToggle(P, renderProps);
   { const so = P.querySelector('#sOffset'); if (so) so.onchange = () => {
@@ -946,18 +1031,17 @@ function renderSetupProps(P) {
   P.querySelector('#sCool').onchange = e => setCoolant(e.target.value);
   const zb = P.querySelector('#zeroBtn'); if (zb) zb.onclick = openZeroWizard;
   const tg = P.querySelector('#sThkGo'); if (tg) tg.onclick = async () => {
-    const t = Number(P.querySelector('#sThk').value), partH = state.part.bounds.zmax - state.part.bounds.zmin;
+    const t = parseLen(P.querySelector('#sThk').value), partH = state.part.bounds.zmax - state.part.bounds.zmin;
     if (!(t >= partH - 1e-6)) return toast(`Stock must be at least the part height (${partH.toFixed(2)} mm)`, 'warn');
     applyThickness(t); await generateAll();
   };
   P.querySelectorAll('[data-fx]').forEach(el => el.onchange = () => {
-    const fx = state.fixtures[+el.dataset.fx]; const k = el.dataset.k;
-    fx[k] = k === 'kind' ? el.value : Number(el.value);
-    fixturesChanged(k === 'kind');
+    const fx = state.fixtures[+el.dataset.fx], k = el.dataset.k; if (!fx) return;
+    if (k === 'name') { fx.name = cleanName(el.value, 40) || fx.name; return persistSoon(); }
+    const v = parseLen(el.value); if (v === null || (k !== 'x' && k !== 'y' && v <= 0)) { toast('Type a size like 25, 1 in or 1/2"', 'warn'); return renderProps(); }
+    fx[k] = v; fixturesChanged(true);
   });
-  P.querySelectorAll('[data-fxdel]').forEach(b => b.onclick = () => { state.fixtures.splice(+b.dataset.fxdel, 1); fixturesChanged(true); });
-  const fa = P.querySelector('#fxAdd'); if (fa) fa.onclick = () => addFixture('clamp');
-  const fk = P.querySelector('#fxAddK'); if (fk) fk.onclick = () => addFixture('keep-out');
+  P.querySelectorAll('[data-fxdel]').forEach(b => b.onclick = () => { state.fixtures.splice(+b.dataset.fxdel, 1); setupEdit.sel = null; fixturesChanged(true); });
   const pu = P.querySelector('#pUnits'); if (pu) pu.onchange = () => reorientPart({ units: pu.value });
   const pup = P.querySelector('#pUp'); if (pup) pup.onchange = () => reorientPart({ upAxis: pup.value });
   P.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { const r = [...state.part.rotation]; r[+b.dataset.r] = (r[+b.dataset.r] + 90) % 360; reorientPart({ rotation: r }); });
@@ -1015,6 +1099,7 @@ function bindPositionBox(P) {
   P.querySelector('#posMove').onclick = () => { setMovePart(!movePartOn); renderProps(); };
 }
 function setMovePart(on) {
+  if (on && setupEdit) { setupEdit.partMode = setupEdit.draw = false; setupEdit.pick(null); }
   movePartOn = !!(on && state.part);
   viewer.disableDrag();
   if (!movePartOn) return;
@@ -1067,18 +1152,19 @@ function renderMachineProps(P) {
   P.querySelector('#mEdit').onclick = openMachineDialog;
 }
 
-// ------------------------------------------------------------------ clamps & keep-out zones
-function addFixture(kind = 'clamp') {
+// ------------------------------------------------------------------ clamps & keep-out zones (dragging: setupedit.js)
+const newName = kind => { const word = kind === 'keep-out' ? 'Keep-out' : 'Clamp'; let n = 1; while (state.fixtures.some(f => f.name === `${word} ${n}`)) n++; return `${word} ${n}`; };
+const cutterNow = () => Math.max(3, ...state.ops.map(o => toolById(o.toolId)).filter(t => ['flat', 'bull'].includes(t?.type)).map(t => t.diameter), state.ops.length ? 0 : 6);
+function addFixture(preset = 'toe') {
   if (!state.part) return toast('Import a part first', 'warn');
-  const sb = stockBox(), W = sb.xmax - sb.xmin;
-  const n = (state.fixtures || []).length + 1;
   state.fixtures = state.fixtures || [];
-  state.fixtures.push(kind === 'clamp'
-    ? { kind, name: `Clamp ${n}`, x: -10, y: +((sb.ymax - sb.ymin) / 2 - 8).toFixed(1), w: 12, l: 16, h: 12 }
-    : { kind, name: `Keep-out ${n}`, x: 0, y: 0, w: 20, l: 20, h: 0 });
-  select('setup');
+  if (preset === 'clamp') preset = 'toe';
+  const sb = stockBox(), o = { b: state.part.bounds, box: sb, others: state.fixtures, cutter: cutterNow(), clearance: Number(state.settings.fixtureClearance) || 3 };
+  if (preset === 'vise') for (const j of viseJaws(sb, { width: Math.min(120, Math.round(sb.xmax - sb.xmin)) })) state.fixtures.push({ kind: 'clamp', name: newName('clamp').replace('Clamp', 'Jaw'), ...j });
+  else if (preset === 'keep-out') state.fixtures.push({ kind: 'keep-out', name: newName('keep-out'), ...placeFixture('toe', o), h: 0 });
+  else state.fixtures.push({ kind: 'clamp', name: newName('clamp'), ...placeFixture(preset, o) });
+  select('setup'); setupEdit.sel = state.fixtures.length - 1;
   fixturesChanged(true);
-  toast(kind === 'clamp' ? 'Clamp added — set its position in the Setup panel' : 'Keep-out zone added', 'ok');
 }
 let fxT = null;
 function fixturesChanged(rerender) {
@@ -1089,12 +1175,14 @@ function fixturesChanged(rerender) {
   if (state.ops.some(o => o.moves)) fxT = setTimeout(() => generateAll(), 700);
 }
 
-function setupChanged() {
+let setupT = null;
+function setupChanged(again = false) {
   if (movePartOn) setMovePart(false);
   for (const op of state.ops) op.status = 'pending';
   state.summary = null;
   refreshScene(); renderTree(); renderProps(); persistSoon();
   analyzePart();
+  clearTimeout(setupT); if (again && state.ops.some(o => o.moves)) { const pid = projects.active; setupT = setTimeout(() => { if (projects.active === pid && !document.querySelector('.aitask') && !setupEdit.drag) generateAll(); }, 900); } // toolpaths follow by themselves
 }
 
 // ------------------------------------------------------------------ scene
@@ -1102,7 +1190,7 @@ function refreshScene() {
   const sb = stockBox();
   viewer.setStock(sb, state.view.stock && !sim); // the sim mesh replaces the stock box while simulating (no coplanar see-through fill)
   viewer.setWCS(wcsPoint());
-  viewer.setFixtures(fixtureBoxes());
+  viewer.setFixtures(fixtureBoxes()); setupEdit?.show();
   viewer.setMachineOffset(machineOffset());
   viewer.setMachineVisible(state.view.machine);
   const env = state.machine.envelope, bed = Number(state.machine.tableZ) || 0; // the work area is drawn down to the bed: the tool may reach lower, but not usefully
@@ -1196,8 +1284,10 @@ function applyPartTransform({ keepOps = false } = {}) {
   analyzePart();
 }
 async function reorientPart(changes) {
+  const keep = state.part && state.stock.mode === 'fixed' && state.stock.at ? anchorOf(state.part.bounds, state.stock) : null, m = keep && stockMargins();
   Object.assign(state.part, changes);
   applyPartTransform();
+  if (keep) { state.stock.at = anchorAt(state.part.bounds, state.stock, ...keep, Math.min(m.left, m.right, m.front, m.back)); setupChanged(); } // turned: stays at the same edge
   persistSoon();
   viewer.fit();
 }
@@ -1214,9 +1304,10 @@ async function analyzePart() {
 
 // ------------------------------------------------------------------ operations
 function bestTool(type) {
+  if (pickedTools()?.strict && !state.tools.some(t => pickedTools().has(t.id) && OPS[type].tools.includes(t.type))) return null; // none of the tools for this job suits it
   const kinds = OPS[type].tools;
   for (const k of kinds) {
-    const c = state.tools.filter(t => t.type === k && (!state.machine.limits.maxToolDiameter || t.diameter <= state.machine.limits.maxToolDiameter));
+    const c = state.tools.filter(t => t.type === k && (!pickedTools()?.strict || pickedTools().has(t.id)) && (!state.machine.limits.maxToolDiameter || t.diameter <= state.machine.limits.maxToolDiameter));
     if (c.length) {
       if (type === 'face') return c.sort((a, b) => b.diameter - a.diameter)[0];
       if (type === 'tap' && state.summary?.holes?.length) {
@@ -1255,6 +1346,7 @@ function addOp(type, init = {}) {
   if (!state.part) { toast('Import a part first', 'warn'); importPart(); return null; }
   const noTool = !OPS[type].tools.length;
   const tool = noTool ? null : (init.toolId && toolById(init.toolId)) || bestTool(type);
+  if (!noTool && !tool && pickedTools()?.strict) toast(`None of the tools picked for this job suits ${OPS[type].name}. Pick one in the operation.`, 'warn');
   const count = state.ops.filter(o => o.type === type).length + 1;
   const op = {
     id: uid(), type, name: cleanName(init.name) || `${OPS[type].name}${count > 1 ? ' ' + count : ''}`, toolId: tool ? tool.id : null,
@@ -1302,7 +1394,7 @@ const rampFor = op => NO_RAMP.has(op.type) || !['flat', 'bull', 'ball', 'face'].
 const NO_LOAD = new Set(['drill', 'tap', 'thread', 'chamfer2d', 'engrave', 'vcarve']);
 const loadFor = op => NO_LOAD.has(op.type) || !['flat', 'bull', 'ball', 'face'].includes(toolById(op.toolId)?.type) ? null
   : { feeds: op.feeds, material: state.material, spindle: spindleOf(), slow: state.settings.loadGuard !== false };
-const seesStock = op => op.type === 'contour2d' && (!!op.params?.tabs || !/^off$/i.test(op.params?.wallFinish || 'off')); // tabs and wall finishing depend on what earlier operations left
+const seesStock = op => ['drill', 'bore', 'circular'].includes(op.type) || op.type === 'contour2d' && (!!op.params?.tabs || !/^off$/i.test(op.params?.wallFinish || 'off')); // tabs and wall finishing depend on what earlier operations left
 const needsStock = op => seesStock(op) || trimFor(op) || !!op.params?.restOnly || rampFor(op) > 0 || !!loadFor(op);
 
 // Clamps / keep-out zones as boxes in part coordinates (positions are entered from the stock's front-left corner).
@@ -1383,6 +1475,36 @@ async function finishWithStock(op, tool, req, raw) {
   return r;
 }
 
+// Smarter choice: the same area can be cut in several ways, and which is fastest depends on its shape. A planned clearing
+// operation is worked out each way on the stock as it is at that moment, and the fastest that takes off as much is kept.
+function waysToCut(op) {
+  if (op.params?.restOnly) return null;
+  if (op.type === 'adaptive' || op.type === 'pocket') return [op.type === 'adaptive' ? { type: 'pocket' } : { type: 'adaptive' }];
+  if (op.type === 'face') return [{ params: { angle: (Number(op.params.angle) || 0) === 0 ? 90 : 0 } }];
+  return null;
+}
+async function chooseWay(op, tool, first) {
+  const ways = op._try; op._try = null; if (!ways?.length) return first;
+  const trial = async (o, raw) => {
+    const r = raw || await workOn(0, 'generate', { ...genRequest(o, tool), seeStock: true }), probe = { ...o, feeds: { ...o.feeds } }; refreshFeeds(probe, r); if (!r.moves.length) return null;
+    const t = await workOn(0, 'stockApply', { moves: new Float32Array(r.moves), tool, trim: trimFor(o), ramp: rampFor(o), load: loadFor(probe), dry: true });
+    return { r, removed: t.removed, bad: t.skipped || t.load?.over ? 1 : 0, seconds: estimateTime(t.moves, probe.feeds, state.machine.limits.rapid, { ...dynamics(), caps: t.caps }).seconds };
+  };
+  try {
+    const now = await trial(op, first); let best = now && { ...now, op }; if (!best) return first;
+    for (const w of ways) {
+      const type = w.type || op.type, keys = new Set(OPS[type].params.map(p => p.key)), auto = new Set(type === op.type ? [] : ['stepover', 'stepdown', 'stayDown', 'stepUps']); // (a stepdown meant for one way does not suit the other)
+      const params = { ...opDefaults(type), ...Object.fromEntries(Object.entries(op.params).filter(([k]) => keys.has(k) && !auto.has(k))), ...w.params }, o = { ...op, type, params, ...(op.feedsAuto ? { feeds: feedsFor(type, tool) } : {}) };
+      const t = await trial(o); console.info(`[Ways to cut] ${op.name}: ${op.type} ${now.seconds.toFixed(0)} s ${now.removed.toFixed(0)} mm³${now.bad ? ' heavy' : ''}, ${type}${w.params ? ' ' + JSON.stringify(w.params) : ''} ${t ? `${t.seconds.toFixed(0)} s ${t.removed.toFixed(0)} mm³${t.bad ? ' heavy' : ''}` : 'nothing'}`); if (t && t.bad <= now.bad && t.removed >= now.removed * 0.97 && t.seconds < best.seconds * 0.93) best = { ...t, op: o };
+    }
+    if (best.op === op) return first;
+    const saved = now.seconds - best.seconds, was = OPS[op.type].name, how = best.op.type === op.type ? `passes along ${Number(best.op.params.angle) ? 'Y' : 'X'}` : OPS[best.op.type].name;
+    op.type = best.op.type; op.params = best.op.params; op.feeds = { ...best.op.feeds, coolant: op.feeds.coolant };
+    op._chose = `“${op.name}”: ${how} is ${fmtTime(saved)} faster here than ${best.op.params.angle !== undefined ? 'the other direction' : was}.`; op.reason = `${op.reason ? op.reason + '. ' : ''}Measured on this part: ${how} saves ${fmtTime(saved)}.`;
+    return best.r;
+  } catch (e) { if (e.cancelled) throw e; console.warn('could not compare ways to cut', e); return first; }
+}
+
 async function doGenerate(op, { noFix = false } = {}) {
   if (!state.ops.includes(op)) return;
   if (toolless(op)) { applyToolless(op); renderTree(); if (state.selected === op.id) renderProps(); updateTotals(); persistSoon(); return; }
@@ -1456,6 +1578,7 @@ async function generateAll(panel, { cache = null } = {}) {
         if (!tool) throw new Error('Tool not found in library');
         if (errs.has(op)) throw errs.get(op);
         let r = raw.get(op);
+        if (op._try && anyStock) { panel.status(`Comparing ways to cut “${op.name}”`); r = await chooseWay(op, tool, r); }
         if (anyStock) r = await finishWithStock(op, tool, genRequest(op, tool), r);
         applyResult(op, r, fws.get(op) || []);
         panel.status(`✓ ${op.name} — ${fmtTime(op.stats.seconds)}${op.stats.trim?.runs ? ` (skipped ${op.stats.trim.runs} air cuts)` : ''}`, 'ok');
@@ -1586,7 +1709,7 @@ const showResult = only => openSim(only, 'result');
 async function openSim(only, mode) {
   const ids = only ? only.map(o => o.id) : null, list = simList(ids);
   if (!list.length) return toast('Generate toolpaths first', 'warn');
-  if (movePartOn) setMovePart(false);
+  if (movePartOn) setMovePart(false); setupEdit?.reset();
   const key = simKey(ids);
   if (sim?.key === key) { // already worked out (or on its way)
     sim.mode = mode;
@@ -1912,7 +2035,7 @@ function horizontalSurfaces(obj) {
 // ---- Add Machine wizard (machinewizard.js): import a CAD machine with its part tree, motion and limits
 function openMachineWizard(file = null) {
   if (planInProgress || TaskPanel.current) return toast('Wait for the current task to finish', 'warn');
-  wizard?.close(); closeModal(); closeMenus(); stopSim(); stopPick(); if (movePartOn) setMovePart(false);
+  wizard?.close(); closeModal(); closeMenus(); stopSim(); stopPick(); if (movePartOn) setMovePart(false); setupEdit?.reset();
   const m = state.machine;
   wizard = openWizard({
     icon, esc, toast, viewer, controllers: POSTS, limits: m.limits, name: useCadModel() ? m.name : '', aiName,
@@ -2464,12 +2587,13 @@ function openPlanDialog(compare = false) {
   };
   dlg.querySelector('#aVariants').onchange = kind; kind();
   // which cutters the plan may use: the suggested ones are ticked until the user changes something
-  let picked = null, why = new Map(), mineToo = false, checked = null;
+  const own = pickedTools(); // picked for this job before: still picked
+  let picked = own ? new Set(own) : null, why = new Map(), mineToo = !!own, checked = null;
   const list = dlg.querySelector('#aToolList'), sorted = [...state.tools].sort((a, b) => (a.number || 0) - (b.number || 0)), note = dlg.querySelector('#aToolsNote');
   const toolsUi = () => {
     const n = picked ? picked.size : sorted.length;
     dlg.querySelector('#aTools span').textContent = `Tools: ${n} of ${sorted.length}`;
-    note.textContent = mineToo ? 'Your own selection' : picked ? 'Suggested for this part. Click to change' : why === null ? 'Every tool in your library' : 'Finding the ones that suit this part…';
+    note.textContent = mineToo ? 'Only these are used, also by the assistant' : picked ? 'Suggested for this part. Click to change' : why === null ? 'Every tool in your library' : 'Finding the ones that suit this part…';
     list.querySelectorAll('[data-t]').forEach(c => { c.checked = !picked || picked.has(c.dataset.t); });
     list.querySelectorAll('[data-why]').forEach(e => { e.textContent = why?.get(e.dataset.why) || ''; });
     dlg.querySelector('#aRun').disabled = n === 0; dlg.querySelector('#aRun').title = n ? '' : 'Pick at least one tool';
@@ -2502,6 +2626,7 @@ function openPlanDialog(compare = false) {
     const opts = { compare: dlg.querySelector('#aVariants').value === '3', instant: dlg.querySelector('#aVariants').value === '0', all: sideSetups().length > 1 && dlg.querySelector('#aSides').value === 'all', quality: dlg.querySelector('#aQ').value, notes: dlg.querySelector('#aNotes').value, mode: dlg.querySelector('#aRep').value, deburr: dlg.querySelector('#aDeburr').checked, newTools: dlg.querySelector('#aNewTools').checked, tabs: tabsNow() };
     state.settings.planTabs = opts.tabs;
     { const c = dlg.querySelector('#aCool').value; if (c !== coolantOf()) setCoolant(c === state.machine.coolant ? null : c, opts.all ? sideSetups() : [activeSetup()]); }
+    state.rules.tools = mineToo && picked.size < state.tools.length ? [...picked] : null; // kept for the job: fixes and the assistant use only these too
     if (mineToo) opts.toolIds = [...picked]; // (untouched: each side gets the tools that suit it)
     state.settings.deburr = opts.deburr; persistSoon();
     closeModal();
@@ -2511,6 +2636,8 @@ function openPlanDialog(compare = false) {
 
 async function runPlan({ quality, notes, mode, compare = false, deburr = !!state.settings.deburr, newTools = false, instant = false, quiet = false, title = '', toolIds = null, tabs = null }) {
   tabs = planTabs(tabs); if (activeSetup()?.side?.order > 0) tabs.on = false; // the first side frees the part
+  toolIds = toolIds || (state.rules.tools ? [...pickedTools() || []] : null); if (toolIds && !toolIds.length) toolIds = null;
+  state.rules.spotLast = state.rules.spotLast || wantsSpotLast(notes); state.rules.keepOrder = false;
   newTools = !compare && (newTools || wantsNewTool(notes)); // otherwise only the user's own cutters
   learnFromEdits(); // what was changed in the last plan, before it is replaced
   if (state.settings.learnOn !== false && !quiet) learn.learnNote(state.learn, notes);
@@ -2572,7 +2699,8 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     before = { ops: state.ops, tools: state.tools, selected: state.selected, lastPlan: state.lastPlan, orderReasons: state.orderReasons };
     state.ops = structuredClone(state.ops); state.tools = structuredClone(state.tools);
     const mine = new Set(mode === 'append' ? state.ops.map(o => o.id) : []); // the user's own operations: never changed by the check
-    applyPlanOps(plan, mode, { deburr, newTools, tabs, quality });
+    if (!instant && notes && plan.keepOrder === true) state.rules.keepOrder = true;
+    applyPlanOps(plan, mode, { deburr, newTools, tabs, quality, notes });
     const cache = new Map();
     await generateAll(panel, { cache });
     if (panel.cancelled) { restore(); toast('Stopped — your previous operations were put back', 'warn'); return; }
@@ -2644,10 +2772,16 @@ function turnedUp(rotation, side) {
   const e = new THREE.Euler().setFromRotationMatrix(turn.multiply(now), 'ZYX');
   return [e.x, e.y, e.z].map(v => { const d = Math.round(v * 180 / Math.PI * 1000) / 1000; return Math.abs(d) < 1e-3 ? 0 : ((d % 360) + 360) % 360; });
 }
+// The same stock with the part turned over: what was left is right now (axis 0), or front is back (axis 1)
+function mirrorStock(s, axis) {
+  if (Number.isFinite(s.at?.[axis])) { const at = [...s.at]; at[axis] = freeRoom(state.part.bounds, s)[axis] - at[axis]; s.at = at; }
+  if (Array.isArray(s.sides)) { const [l, r, f, b] = s.sides; s.sides = axis ? [l, r, b, f] : [r, l, f, b]; }
+  return s;
+}
 function stockFor(side) { // the same block of material, seen from that side
   const s = structuredClone(state.stock), flat = side.id === 'top' || side.id === 'bottom';
-  if (side.id === 'bottom') [s.top, s.bottom] = [s.bottom, s.top];
-  if (!flat) { s.top = s.bottom = Number(s.side) || 0; const [x, y, z] = s.fixed; s.fixed = side.id === 'front' || side.id === 'back' ? [x, z, y] : [z, y, x]; }
+  if (side.id === 'bottom') { [s.top, s.bottom] = [s.bottom, s.top]; mirrorStock(s, 0); }
+  if (!flat) { s.at = s.sides = null; s.top = s.bottom = Number(s.side) || 0; const [x, y, z] = s.fixed; s.fixed = side.id === 'front' || side.id === 'back' ? [x, z, y] : [z, y, x]; }
   return s;
 }
 async function openSides() {
@@ -2865,10 +2999,15 @@ function ownToolsFor(list) {
   for (const t of Array.isArray(list) ? list : []) { const own = t && state.tools.find(x => canReplace(x, t)); if (own) map[t.id] = own.id; }
   return map;
 }
-function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools = false, tabs = null, quality = '' } = {}) {
-  state.lastPlan = plan;
+function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools = false, tabs = null, quality = '', notes = '' } = {}) {
+  state.lastPlan = plan; const wholeStock = /\b(whole|entire|full|all of the)\s+(stock|plate|block|sheet)\b/i.test(notes);
+  const margins = stockMargins();
   const idMap = newTools ? addToolsFrom(plan.newTools) : ownToolsFor(plan.newTools);
-  plan.skipped = [];
+  plan.skipped = []; plan.tidied = [];
+  if (state.summary) { // workshop rules that hold for every plan (plantidy.js); the tools are known by their real ids here
+    const real = id => idMap[id] || (toolById(id) ? id : null) || state.tools.find(t => t.number === Number(/^T?(\d+)$/i.exec(String(id))?.[1]))?.id || id;
+    const t = tidyPlan({ operations: plan.operations.map(o => ({ ...o, toolId: real(o.toolId) })) }, { tools: state.tools, summary: state.summary, margins, wholeStock }); plan.operations = t.operations; plan.tidied = t.notes;
+  }
   if (mode === 'replace') { for (const op of state.ops) viewer.removeToolpath(op.id); state.ops = []; }
   const added = [];
   for (const o of plan.operations) {
@@ -2885,6 +3024,13 @@ function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools =
     }
     const op = addOp(o.type, { name: o.name, toolId, params: { ...(o.type === 'contour2d' ? { wallFinish: wallFinishFor(quality) } : {}), ...cleanParams(o.type, o.params) }, feeds: { ...o.feeds, coolant: undefined }, reason: o.reason, noSelect: true, noGenerate: true });
     if (op) added.push(op);
+  }
+  // the big plate is left alone, so something has to cut the outside: add that when the plan forgot it
+  const zb = state.part?.bounds.zmin ?? 0, rougher = added.find(o => ['adaptive', 'adaptive2d', 'pocket', 'face'].includes(o.type) && /^around/.test(o.params.area || ''));
+  if (rougher && !wholeStock && mode === 'replace' && !(activeSetup()?.side?.order > 0) && isWide(margins, toolById(rougher.toolId)?.diameter || 0) && !cutsOutside(added, zb) && !/\b(don.?t|do not|no|without|never)\b[^.]*\b(cut(ting)? (it |the part )?(out|free)|outside|perimeter|outline|profile)\b/i.test(notes)) {
+    const depth = (state.summary?.stockTopZ ?? 0) - zb, t = [toolById(rougher.toolId), ...state.tools].find(x => x?.type === 'flat' && (!pickedTools() || pickedTools().has(x.id)) && holderGeom(x).stickout >= depth);
+    const op = t && addOp('contour2d', { name: 'Cut out the part', toolId: t.id, params: { side: 'outer only', bottom: zb, wallFinish: wallFinishFor(quality) }, reason: 'Added by the app: nothing in the plan cut the outside of the part', noSelect: true, noGenerate: true });
+    if (op) { added.push(op); plan.tidied.push('Added “Cut out the part”: nothing in the plan cut the outside.'); }
   }
   // tabs are the user's choice, not the plan's: on every cut that frees the part, or nowhere
   if (tabs) {
@@ -2915,6 +3061,7 @@ function applyPlanOps(plan, mode, { deburr = !!state.settings.deburr, newTools =
   if (addedWalls || addedTops) toast(addedWalls && addedTops ? 'Added finishing passes so walls and flat tops come out to size.' : addedWalls ? 'Added a finishing pass so walls come out to size.' : 'Added a finishing pass so flat tops come out to size.');
   state.orderReasons = [];
   if (state.settings.smartOrder !== false) { try { state.orderReasons = applySmartOrder(); } catch (e) { console.warn('smart order failed', e); } }
+  for (const o of added) o._try = waysToCut(o); // which way is fastest is measured while the toolpaths are made
   renderTree(); persist();
   if (state.ops[0]) select(state.ops[0].id);
 }
@@ -2928,10 +3075,20 @@ function detectThinWalls() {
     return findThinWalls(state.part.geometry.attributes.position.array, state.part.bounds, d, { sliceAbove, offsetRegion, scale: SLICE_SCALE });
   } catch { return []; }
 }
+// Does this 2D contour cut the part out of a bigger piece of stock? Then everything else goes first, while it is still held.
+function freesPart(op) {
+  const b = state.part?.bounds, sb = b && stockBox(), t = toolById(op.toolId); if (!t || op.type !== 'contour2d' || op.params?.side === 'all edges' || !isWide(stockMargins(), t.diameter)) return false;
+  return (num(op.params?.bottom) ?? b.zmin) <= Math.max(b.zmin, sb.zmin) + 0.05;
+}
+const isSpot = o => o.type === 'drill' && (toolById(o.toolId)?.type === 'spot' || Number(o.params?.spotOnly) > 0);
+function spotsToEnd() { const last = state.ops.filter(isSpot); if (last.length) state.ops = [...state.ops.filter(o => !last.includes(o)), ...last]; }
 // Reorders state.ops in place. Returns the plain-English reasons.
 function applySmartOrder() {
   const thinWalls = detectThinWalls();
-  const res = smartOrder(state.ops, { tools: state.tools, summary: state.summary, thinWalls, toolById });
+  const res = smartOrder(state.ops, { tools: state.tools, summary: state.summary, thinWalls, toolById, spotLast: state.rules.spotLast, frees: freesPart });
+  if (state.rules.keepOrder) { // the user's order stays; only spotting still moves to the end when that was asked for
+    if (state.rules.spotLast) spotsToEnd(); return ['Kept in the order you asked for.'];
+  }
   const byId = new Map(state.ops.map(o => [o.id, o]));
   const next = res.order.map(id => byId.get(id));
   const changed = next.some((o, i) => o !== state.ops[i]);
@@ -2949,7 +3106,7 @@ function reasonsHtml(reasons) {
 }
 async function smartOrderNow() {
   if (!state.ops.length) return toast('No operations yet', 'warn');
-  const before = toolChanges(state.ops);
+  const before = toolChanges(state.ops); state.rules.keepOrder = false; // asked for now, so an earlier wish makes way
   const reasons = applySmartOrder();
   renderTree(); persist();
   const dlg = modal({
@@ -2973,6 +3130,7 @@ function showPlanResult(plan, total, r, check = null) {
       </div>
       <div class="ai-card"><p><b>Plan (${r.provider === 'instant' ? 'instant, without AI' : AI_NAMES[r.provider] || 'Claude'}):</b> ${esc(brief(plan.summary, 160).short)}</p>${plan.setupNotes || brief(plan.summary, 160).more ? `<details><summary>Before you cut</summary>${brief(plan.summary, 160).more ? `<p>${esc(plan.summary)}</p>` : ''}${plan.setupNotes ? `<p>${esc(plan.setupNotes)}</p>` : ''}</details>` : ''}</div>
       ${planCheckHtml(check)}
+      ${(() => { const more = [...(plan.added || []).map(x => cleanName(x, 300)), ...(plan.tidied || []), ...state.ops.filter(o => o._chose).map(o => o._chose)]; return more.length ? `<h5>WHAT THE APP ADDED OR CHANGED</h5><ul class="muted-p" style="padding-left:18px;margin:6px 0">${more.slice(0, 12).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''; })()}
       ${state.orderReasons?.length ? `<h5>ORDER</h5>${reasonsHtml(state.orderReasons)}` : ''}
       <h5>OPERATIONS</h5>${state.ops.map((o, i) => `<div class="plan-op">${icon(OPS[o.type]?.icon || 'cube', 18)}<div style="flex:1"><b>${i + 1}. ${esc(o.name)}</b><small>${esc(toolLabel(toolById(o.toolId)))}</small></div><span class="${failed(o) ? 'bad-txt' : ''}">${o.stats && !failed(o) ? fmtTime(o.stats.seconds) : 'failed'}</span></div>`).join('')}
       <h5>TOOL CHANGES</h5><p class="muted-p">${esc(toolChangeInfo())}</p>
@@ -2993,7 +3151,7 @@ function addToolsFrom(list) {
     const number = Math.max(0, ...state.tools.map(x => x.number || 0)) + 1;
     const clean = cleanTool(t, Object.keys(TOOL_TYPES), () => 'T' + uid()); if (!clean) continue;
     const nt = { flutes: 2, fluteLength: clean.diameter * 3, shankDiameter: clean.diameter, material: 'carbide', ...clean, id: 'T' + uid(), number: Number.isInteger(clean.number) && clean.number > 0 && !state.tools.some(x => x.number === clean.number) ? clean.number : number };
-    state.tools.push(nt); map[t.id] = nt.id; planTools?.add(nt.id);
+    state.tools.push(nt); map[t.id] = nt.id; planTools?.add(nt.id); if (state.rules.tools) state.rules.tools.push(nt.id); // (only reached when the user asked for a new cutter)
   }
   return map;
 }
@@ -3159,9 +3317,10 @@ $('#chatText').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.prev
 function chatContext() {
   return {
     material: state.material, machine: { name: state.machine.name, limits: state.machine.limits, coolant: state.machine.coolant, tabSize: tabSize() }, setupCoolant: activeSetup()?.coolant || 'machine', stock: stockBox(), partSummary: state.summary,
-    tools: state.tools.filter(t => !planTools || planTools.has(t.id)).map(t => ({ id: t.id, number: t.number, type: t.type, diameter: t.diameter, flutes: t.flutes, fluteLength: t.fluteLength, stickout: holderGeom(t).stickout, cornerRadius: t.cornerRadius, angle: t.angle, name: t.name })),
+    tools: state.tools.filter(t => !pickedTools() || pickedTools().has(t.id)).map(t => ({ id: t.id, number: t.number, type: t.type, diameter: t.diameter, flutes: t.flutes, fluteLength: t.fluteLength, stickout: holderGeom(t).stickout, cornerRadius: t.cornerRadius, angle: t.angle, name: t.name })),
     operations: state.ops.map(o => ({ id: o.id, type: o.type, name: o.name, toolId: o.toolId, params: o.params, feeds: o.feeds, status: o.status, warnings: o.warnings, estSeconds: o.stats?.seconds })),
     selectedOperation: opById(state.selected)?.id || null,
+    toolsPickedByUser: !!pickedTools()?.strict, spottingLast: !!state.rules.spotLast, partInStock: state.part ? Object.fromEntries(Object.entries(stockMargins()).map(([k, v]) => [k, +v.toFixed(2)])) : null,
     jobReview: (({ block, result }) => ({ status: block || 'simulated with no conflicts', simulation: result ? { ...result, stamp: undefined } : null }))(jobStatus()),
   };
 }
@@ -3185,6 +3344,8 @@ async function sendChat(text) {
     if (left !== wasOrder.split(',').filter(id => opById(id)).join()) out.push(`New order: ${state.ops.map(o => o.name).join(', ')}`);
     return [...out, ...other];
   };
+  if (wantsSpotLast(text)) state.rules.spotLast = true;
+  const jobTools = pickedTools(), extra = namedTools(text); if (jobTools && extra.some(id => !jobTools.has(id))) state.rules.tools = [...jobTools, ...extra.filter(id => !jobTools.has(id))];
   const badBefore = new Set(state.ops.filter(failed).map(o => o.id)); // operations that were already broken are not touched unasked
   let reply = '', missed = [], again = '';
   try {
@@ -3203,6 +3364,7 @@ async function sendChat(text) {
         const actions = Array.isArray(j.actions) ? j.actions : [], count = changes().length;
         const res = applyActions(actions, { generate: false, chat: true, allowMachine: true, allowTools: wantsNewTool(text), allowChamfer: /chamfer|deburr|bevel/i.test(text) });
         missed.push(...res.problems); other.push(...res.other); skipLearning();
+        if (state.rules.spotLast) spotsToEnd();
         const todo = res.setup ? state.ops.slice() : res.touched;
         for (const [i, op] of todo.entries()) {
           if (panel.cancelled || moved() || !state.ops.includes(op)) break;
@@ -3223,9 +3385,9 @@ async function sendChat(text) {
     panel.close();
     if (moved()) return toast('The assistant stopped, because you opened another project or setup', 'warn');
     const list = changes(), tabs = state.ops.filter(o => o.params?.tabs && o.status === 'ok' && Number.isFinite(o.stats?.resolved?.tabs) && wasOps.has(o.id) ? opChanges(OPS[o.type], wasOps.get(o.id), opState(o)).some(c => /^(Holding tabs|Tab )/.test(c)) : false);
-    const extra = [...list.slice(0, 30).map(c => '✓ ' + c), ...tabs.map(o => `✓ Checked: the toolpath of “${o.name}” leaves ${o.stats.resolved.tabs} tab${o.stats.resolved.tabs === 1 ? '' : 's'}`), ...[...new Set(missed)].map(m => '✗ Not done: ' + m)];
-    if (!list.length && !missed.length && looksLikeChange(text)) extra.push('Nothing was changed');
-    addChat('ai', reply || (list.length ? 'Done.' : '(no reply)'), extra.join('\n'));
+    const lines = [...list.slice(0, 30).map(c => '✓ ' + c), ...tabs.map(o => `✓ Checked: the toolpath of “${o.name}” leaves ${o.stats.resolved.tabs} tab${o.stats.resolved.tabs === 1 ? '' : 's'}`), ...[...new Set(missed)].map(m => '✗ Not done: ' + m)];
+    if (!list.length && !missed.length && looksLikeChange(text)) lines.push('Nothing was changed');
+    addChat('ai', reply || (list.length ? 'Done.' : '(no reply)'), lines.join('\n'));
     persistSoon();
     const broken = state.ops.filter(o => failed(o) && !badBefore.has(o.id)); if (broken.length) scheduleFix(broken);
   } catch (e) {
@@ -3255,7 +3417,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
         if (a.name) op.name = cleanName(a.name) || op.name;
         if (a.toolId) {
           const t = toolById(tid(a.toolId));
-          if (t && planTools?.strict && !planTools.has(t.id)) problems.push(`“${op.name}”: ${toolLabel(t)} was not picked for this job`);
+          if (t && pickedTools()?.strict && !pickedTools().has(t.id)) problems.push(`“${op.name}”: ${toolLabel(t)} was not picked for this job`);
           else if (!t) problems.push(`“${op.name}”: there is no tool “${cleanName(a.toolId, 40)}” in the library`);
           else if (chat && !OPS[op.type].tools.includes(t.type)) problems.push(`“${op.name}”: ${toolLabel(t)} does not suit this operation, which needs: ${OPS[op.type].tools.join(' or ')}`);
           else if (t.id !== op.toolId) { op.toolId = t.id; if (chat && !Object.keys(fd.feeds).length) { op.feeds = autoFeeds(op, t); op.feedsAuto = true; } } // (another cutter needs its own feeds)
@@ -3267,7 +3429,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
       } else if (a.action === 'add' && a.op && Object.hasOwn(OPS, a.op.type)) {
         if (a.op.type === 'chamfer2d' && !state.settings.deburr && !allowChamfer) { problems.push('A chamfer was left out, because deburring is off and you didn’t ask for it'); continue; }
         if (OPS[a.op.type].tools.length && a.op.toolId && !toolById(tid(a.op.toolId))) { done.push(`left out ${cleanName(a.op.name) || OPS[a.op.type].name} (needs a cutter that is not in your library)`); problems.push(`“${cleanName(a.op.name) || OPS[a.op.type].name}” was not added: there is no tool “${cleanName(a.op.toolId, 40)}” in the library`); continue; }
-        if (planTools?.strict && a.op.toolId && OPS[a.op.type].tools.length && !planTools.has(tid(a.op.toolId))) { done.push(`left out ${cleanName(a.op.name) || OPS[a.op.type].name} (its tool was not picked for this job)`); continue; }
+        if (pickedTools()?.strict && a.op.toolId && OPS[a.op.type].tools.length && !pickedTools().has(tid(a.op.toolId))) { problems.push(`“${cleanName(a.op.name) || OPS[a.op.type].name}” was not added: ${toolLabel(toolById(tid(a.op.toolId)))} is not one of the tools picked for this job`); done.push(`left out ${cleanName(a.op.name) || OPS[a.op.type].name} (its tool was not picked for this job)`); continue; }
         if (isRawCode(a.op.type, a.op.params)) { problems.push('The AI can’t write G-code into a program'); continue; } // the AI never writes raw G-code into a program
         if (chat && a.op.toolId && OPS[a.op.type].tools.length && !OPS[a.op.type].tools.includes(toolById(tid(a.op.toolId))?.type)) { problems.push(`“${cleanName(a.op.name) || OPS[a.op.type].name}” was not added: ${toolLabel(toolById(tid(a.op.toolId)))} does not suit it, it needs: ${OPS[a.op.type].tools.join(' or ')}`); continue; }
         const got = checkParams(OPS[a.op.type], a.op.params, opDefaults(a.op.type)), fd = checkFeeds(a.op.feeds); if (!chat) delete fd.feeds.coolant;
@@ -3277,7 +3439,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
       } else if (a.action === 'delete') { const op = opById(a.id); if (op) { deleteOp(op.id); touched.delete(op); done.push(`deleted ${op.name}`); } else problems.push(`There is no operation with id “${cleanName(a.id, 40)}” to delete`); }
       else if (a.action === 'reorder' && Array.isArray(a.ids)) {
         const order = [...new Set(a.ids.map(opById).filter(Boolean))]; // an id listed twice must not duplicate the op
-        state.ops = [...order, ...state.ops.filter(o => !order.includes(o))]; done.push('reordered');
+        state.ops = [...order, ...state.ops.filter(o => !order.includes(o))]; state.rules.keepOrder = true; done.push('reordered');
       } else if (a.action === 'machine' && a.limits && allowMachine) { // only when the user asked in the chat, never from an automatic fix
         for (const [k, v] of Object.entries(a.limits)) {
           const was = state.machine.limits[k];
@@ -3288,7 +3450,7 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
         }
         done.push('updated machine limits');
       } else if (a.action === 'setup' && chat) {
-        const r = checkSetup(a, { stock: state.stock, material: state.material, materials: Object.keys(MATERIALS), origins: Object.keys(ZERO_SPOTS) });
+        const r = checkSetup(a, { stock: state.stock, material: state.material, materials: Object.keys(MATERIALS), origins: Object.keys(ZERO_SPOTS), part: state.part ? [state.part.bounds.xmax - state.part.bounds.xmin, state.part.bounds.ymax - state.part.bounds.ymin] : null });
         problems.push(...r.problems);
         if (r.coolant) { const was = coolantOf(); setCoolant(r.coolant); if (was !== coolantOf()) other.push(`Coolant ${was} → ${coolantOf()} for every operation${state.ops.some(o => o.coolantOwn) ? ' without its own' : ''}`); done.push('updated the coolant'); }
         if (r.changes.length) { Object.assign(state.stock, r.stock); state.material = r.material; other.push(...r.changes); done.push('updated the setup'); setup = true; }
@@ -4187,7 +4349,7 @@ function openFlipJob() {
     // side 2: a new setup in this project - same part rotated 180° around the flip axis; stock top/bottom swap
     const side1 = activeSetup();
     const rot = [...state.part.rotation]; rot[axis === 'y' ? 1 : 0] = (rot[axis === 'y' ? 1 : 0] + 180) % 360;
-    const su = addSetup({ flipped: true, rotation: rot, stock: { ...structuredClone(state.stock), top: state.stock.bottom, bottom: state.stock.top }, fixtures: [], name: `${side1.name} – side 2` });
+    const su = addSetup({ flipped: true, rotation: rot, stock: mirrorStock({ ...structuredClone(state.stock), top: Math.max(0, sb ? pb.zmin - sb.zmin : 0), bottom: state.stock.top }, axis === 'y' ? 0 : 1), fixtures: [], name: `${side1.name} – side 2` });
     persist();
     closeModal();
     await switchSetup(su.id);

@@ -24,6 +24,8 @@ const ramp = [
   { key: 'stayDown', label: 'Keep tool down within', unit: 'mm', tab: L, def: 'auto' },
 ];
 const rest = { key: 'restOnly', label: 'Only cut leftover material', tab: P, type: 'bool', def: false, help: 'Rest machining: skips areas earlier operations already cleared' };
+// Where a cut may go when the stock is much bigger than the part (partArea in cam/strategies.js)
+const area = { key: 'area', label: 'Where to cut', tab: G, type: 'select', options: ['around the part', 'whole stock'], def: 'around the part', help: 'Around the part: leaves the rest of a big plate alone. Whole stock: clears everything to the edges of the stock' };
 const points = { key: 'path', label: 'Path points (pick in viewport)', tab: G, type: 'points', def: [] };
 // threads: by default only the holes drilled to a tap-drill size (clearance holes and counterbores are left alone)
 const threadHoleSel = [
@@ -65,9 +67,9 @@ const slopeRange = [
 export const OPS = {
   // ---------------- 2D ----------------
   face: { name: 'Face', group: '2D', icon: 'face', desc: 'Flatten the top of the stock', tools: ['flat', 'face'],
-    params: [...heights, stepover('auto'), stepdown('auto'), { key: 'passExtension', label: 'Pass extension', unit: 'mm', tab: P, def: 2 }, ...leaves.slice(1), { key: 'angle', label: 'Pass direction', unit: '°', tab: P, def: 0 }, ...ramp] },
+    params: [...heights, area, stepover('auto'), stepdown('auto'), { key: 'passExtension', label: 'Pass extension', unit: 'mm', tab: P, def: 2 }, ...leaves.slice(1), { key: 'angle', label: 'Pass direction', unit: '°', tab: P, def: 0 }, ...ramp] },
   adaptive2d: { name: '2D Adaptive', group: '2D', icon: 'adaptive', desc: 'Constant-engagement clearing to a single floor', tools: ['flat', 'bull'],
-    params: [...heights, stepover('auto'), stepdown('auto'), stepUps, ...leaves, dir, { key: 'flatDetect', label: 'Flat area detection', tab: P, type: 'bool', def: true }, rest, res, ...ramp] },
+    params: [...heights, area, stepover('auto'), stepdown('auto'), stepUps, ...leaves, dir, { key: 'flatDetect', label: 'Flat area detection', tab: P, type: 'bool', def: true }, rest, res, ...ramp] },
   pocket2d: { name: '2D Pocket', group: '2D', icon: 'pocket', desc: 'Clear enclosed pockets', tools: ['flat', 'bull'],
     params: [...heights, stepover('auto'), stepdown('auto'), ...leaves, dir, { key: 'finishPass', label: 'Finishing wall pass', tab: P, type: 'bool', def: true }, cornerRelief, spring(1), rest, res, ...ramp] },
   contour2d: { name: '2D Contour', group: '2D', icon: 'contour2d', desc: 'Profile around part edges (cut-out)', tools: ['flat', 'bull', 'ball'],
@@ -113,7 +115,7 @@ export const OPS = {
     params: [...heights, ...holeSel, { key: 'cycle', label: 'Cycle', tab: G, type: 'select', options: ['drill', 'peck', 'chip break', 'dwell'], def: 'peck' },
       { key: 'peck', label: 'Peck depth', unit: 'mm', tab: G, def: 'auto' }, { key: 'dwell', label: 'Dwell', unit: 's', tab: G, def: 0.3 },
       { key: 'tipThrough', label: 'Drill tip through bottom', tab: G, type: 'bool', def: true }, { key: 'breakthrough', label: 'Break-through depth', unit: 'mm', tab: G, def: 0.5 },
-      { key: 'spotOnly', label: 'Spot only (depth)', unit: 'mm', tab: G, def: 0, help: '>0 = only spot this deep' }] },
+      { key: 'spotOnly', label: 'Spot only (depth)', unit: 'mm', tab: G, def: 0, help: '>0 = only mark the hole this deep. A spot drill always only marks: 0.5 mm unless you say otherwise, never more than 1 mm' }] },
   tap: { name: 'Tap', group: 'Drilling', icon: 'drill', desc: 'Tap threads in pre-drilled holes (floating or rigid tapping)', tools: ['tap'],
     params: [...heights, ...threadHoleSel, { key: 'threadDepth', label: 'Thread depth', unit: 'mm', tab: G, def: 0, help: '0 = full hole depth (from the top height down to the bottom height)' },
       { key: 'tapMode', label: 'Tapping mode', tab: G, type: 'select', options: ['Floating holder', 'Rigid'], def: 'Floating holder', help: 'Floating = tension/compression tap holder. Rigid = machine with synchronized spindle (not grbl)' },
@@ -124,19 +126,19 @@ export const OPS = {
       { key: 'manualText', label: 'Message / code', tab: 'Program', type: 'text', def: '' }] },
   // ---------------- 3D ----------------
   adaptive: { name: 'Adaptive Clearing', group: '3D', icon: 'adaptive3d', desc: 'Constant-engagement 3D roughing', tools: ['flat', 'bull'],
-    params: [...heights, stepover('auto'), stepdown('auto'), stepUps, { key: 'radialLeave', label: 'Radial stock to leave', unit: 'mm', tab: P, def: 0.2 }, { key: 'axialLeave', label: 'Axial stock to leave', unit: 'mm', tab: P, def: 0.3 },
+    params: [...heights, area, stepover('auto'), stepdown('auto'), stepUps, { key: 'radialLeave', label: 'Radial stock to leave', unit: 'mm', tab: P, def: 0.2 }, { key: 'axialLeave', label: 'Axial stock to leave', unit: 'mm', tab: P, def: 0.3 },
       dir, { key: 'flatDetect', label: 'Flat area detection', tab: P, type: 'bool', def: true }, rest, res, ...ramp] },
   pocket: { name: 'Pocket Clearing', group: '3D', icon: 'pocket3d', desc: 'Offset-pattern 3D roughing', tools: ['flat', 'bull'],
-    params: [...heights, stepover('auto'), stepdown('auto'), { key: 'radialLeave', label: 'Radial stock to leave', unit: 'mm', tab: P, def: 0.2 }, { key: 'axialLeave', label: 'Axial stock to leave', unit: 'mm', tab: P, def: 0.3 }, dir, rest, res, ...ramp] },
+    params: [...heights, area, stepover('auto'), stepdown('auto'), { key: 'radialLeave', label: 'Radial stock to leave', unit: 'mm', tab: P, def: 0.2 }, { key: 'axialLeave', label: 'Axial stock to leave', unit: 'mm', tab: P, def: 0.3 }, dir, { key: 'flatDetect', label: 'Flat area detection', tab: P, type: 'bool', def: true }, rest, res, ...ramp] },
   steepShallow: { name: 'Steep and Shallow', group: '3D', icon: 'steep', desc: 'Waterline on steep walls, scallop/parallel on shallow areas', tools: ['ball', 'bull'],
-    params: [...heights, { key: 'threshold', label: 'Threshold angle', unit: '°', tab: G, def: 40 }, stepover('auto'), stepdown('auto'),
+    params: [...heights, area, { key: 'threshold', label: 'Threshold angle', unit: '°', tab: G, def: 40 }, stepover('auto'), stepdown('auto'),
       { key: 'shallowMode', label: 'Shallow pattern', tab: P, type: 'select', options: ['scallop', 'parallel'], def: 'scallop' }, ...leaves, dir, tol, res, ...ramp] },
   parallel: { name: 'Parallel', group: '3D', icon: 'parallel', desc: 'Raster finishing', tools: ['ball', 'bull', 'flat'],
-    params: [...heights, stepover('auto'), { key: 'angle', label: 'Pass direction', unit: '°', tab: P, def: 45 }, { key: 'zigzag', label: 'Both ways (zig-zag)', tab: P, type: 'bool', def: true }, ...slopeRange, ...leaves, tol, res, ...ramp] },
+    params: [...heights, area, stepover('auto'), { key: 'angle', label: 'Pass direction', unit: '°', tab: P, def: 45 }, { key: 'zigzag', label: 'Both ways (zig-zag)', tab: P, type: 'bool', def: true }, ...slopeRange, ...leaves, tol, res, ...ramp] },
   contour: { name: 'Contour', group: '3D', icon: 'waterline', desc: 'Waterline finishing of steep walls', tools: ['ball', 'bull', 'flat'],
-    params: [...heights, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, { key: 'maxSlope', label: 'Max contact angle', unit: '°', tab: G, def: 90 }, ...leaves, dir, spring(1), tol, res, ...ramp] },
+    params: [...heights, area, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, { key: 'maxSlope', label: 'Max contact angle', unit: '°', tab: G, def: 90 }, ...leaves, dir, spring(1), tol, res, ...ramp] },
   scallop: { name: 'Scallop', group: '3D', icon: 'scallop', desc: 'Constant 3D stepover finishing', tools: ['ball', 'bull'],
-    params: [...heights, stepover('auto'), ...slopeRange, ...leaves, dir, tol, res, ...ramp] },
+    params: [...heights, area, stepover('auto'), ...slopeRange, ...leaves, dir, tol, res, ...ramp] },
   pencil: { name: 'Pencil', group: '3D', icon: 'pencil', desc: 'Clean up concave corners and fillets', tools: ['ball'],
     params: [...heights, { key: 'passes', label: 'Number of passes per side', tab: P, def: 1 }, stepover('auto'), { key: 'threshold', label: 'Corner sensitivity', unit: 'mm', tab: P, def: 'auto' }, ...leaves, tol, res, ...ramp] },
   horizontal: { name: 'Horizontal', group: '3D', icon: 'horizontal', desc: 'Profile passes around detected flat areas', tools: ['flat', 'bull'],
@@ -144,14 +146,14 @@ export const OPS = {
   flat: { name: 'Flat', group: '3D', icon: 'flat', desc: 'Clear all detected flat floors', tools: ['flat', 'bull'],
     params: [...heights, stepover('auto'), ...leaves, dir, spring(0), res, ...ramp] },
   ramp: { name: 'Ramp', group: '3D', icon: 'ramp', desc: 'Continuous ramping waterline for steep walls', tools: ['ball', 'bull', 'flat'],
-    params: [...heights, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, ...leaves, dir, tol, res, ...ramp] },
+    params: [...heights, area, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, ...leaves, dir, tol, res, ...ramp] },
   spiral: { name: 'Spiral', group: '3D', icon: 'spiral', desc: 'Spiral finishing from a centre point', tools: ['ball', 'bull'],
-    params: [...heights, stepover('auto'), { key: 'centerX', label: 'Centre X (blank = auto)', unit: 'mm', tab: G, def: null }, { key: 'centerY', label: 'Centre Y (blank = auto)', unit: 'mm', tab: G, def: null }, ...slopeRange, ...leaves, tol, res, ...ramp] },
+    params: [...heights, area, stepover('auto'), { key: 'centerX', label: 'Centre X (blank = auto)', unit: 'mm', tab: G, def: null }, { key: 'centerY', label: 'Centre Y (blank = auto)', unit: 'mm', tab: G, def: null }, ...slopeRange, ...leaves, tol, res, ...ramp] },
   radial: { name: 'Radial', group: '3D', icon: 'radial', desc: 'Spoke-pattern finishing', tools: ['ball', 'bull'],
-    params: [...heights, { key: 'angleStep', label: 'Angular step', unit: '°', tab: P, def: 2 }, { key: 'innerRadius', label: 'Inner radius', unit: 'mm', tab: P, def: 2 },
+    params: [...heights, area, { key: 'angleStep', label: 'Angular step', unit: '°', tab: P, def: 2 }, { key: 'innerRadius', label: 'Inner radius', unit: 'mm', tab: P, def: 2 },
       { key: 'centerX', label: 'Centre X (blank = auto)', unit: 'mm', tab: G, def: null }, { key: 'centerY', label: 'Centre Y (blank = auto)', unit: 'mm', tab: G, def: null }, ...leaves, tol, res, ...ramp] },
   morphedSpiral: { name: 'Morphed Spiral', group: '3D', icon: 'morph', desc: 'Spiral that morphs to the machining boundary', tools: ['ball', 'bull'],
-    params: [...heights, stepover('auto'), ...slopeRange, ...leaves, tol, res, ...ramp] },
+    params: [...heights, area, stepover('auto'), ...slopeRange, ...leaves, tol, res, ...ramp] },
   project: { name: 'Project', group: '3D', icon: 'project', desc: 'Project picked curve onto the surface', tools: ['ball', 'vbit', 'flat'],
     params: [...heights, points, { key: 'depth', label: 'Depth below surface', unit: 'mm', tab: G, def: 0.3 }, tol, res, ...ramp] },
 };
@@ -183,7 +185,7 @@ export const HELP = {
   engrave: 'Engraves along lines or the top edges with a V-bit at a set depth.',
   chamfer2d: 'Puts a small bevel (chamfer) on the top edges with a V-bit — removes sharp burrs and looks finished.',
   vcarve: 'V-carving: a pointed V-bit goes deeper where shapes are wider and shallower in tight corners, giving crisp sharp corners. Used for signs and inlays.',
-  drill: 'Drills holes. Peck drilling pulls the drill out now and then to clear chips — safer for deep holes.',
+  drill: 'Drills holes. With a spot drill it only marks them (0.5 mm, never more than 1 mm). Peck drilling pulls the drill out now and then to clear chips — safer for deep holes.',
   adaptive: 'Modern 3D roughing: removes most of the material in deep, thin, constant-load cuts while leaving a little extra for finishing. The best first step for 3D parts.',
   pocket: 'Older-style 3D roughing using rings of offsets. Simpler than adaptive but loads the bit more in corners.',
   steepShallow: 'One finishing pass that is smart about slopes: horizontal rings on steep walls and an even pattern on gentle areas.',

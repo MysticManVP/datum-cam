@@ -7,15 +7,17 @@ const HOLES = new Set(['drill', 'bore', 'circular']);
 const LAST = new Set(['chamfer2d', 'engrave', 'vcarve', 'trace']);
 
 // phase numbers (6 = drill, 6.2 = bore / circular, so a pre-drilled hole is drilled first; 6.5 = thread, after bore/drill on the same holes)
+// Does the user say that spotting comes last? Their words go before the rules below.
+export const wantsSpotLast = t => String(t || '').split(/[.!?;\n]+/).some(x => /\bspot(s|ted|ting)?\b|cent(re|er)[- ]?drill/i.test(x) && /\b(last|final(ly)?|very end|at the end|in the end)\b/i.test(x) && !/\b(not|never|don.?t)\b[^,]*\b(last|final|end)\b/i.test(x));
 function phaseOf(op, ctx) {
   const t = op.type, p = op.params || {};
   if (t === 'face') return 0;
   if (t === 'drill') {
     const tool = ctx?.toolById?.(op.toolId);
-    if (tool?.type === 'spot' || Number(p.spotOnly) > 0) return 1;
+    if (tool?.type === 'spot' || Number(p.spotOnly) > 0) return ctx?.spotLast ? 9 : 5.9; // never before clearing: a hole in a recess would be spotted through solid stock
     return 6;
   }
-  if (t === 'contour2d' && p.tabs) return 6.8; // cuts the part free: everything else first, while it is still held
+  if (t === 'contour2d' && (p.tabs || ctx?.frees?.(op))) return 6.8; // cuts the part free: everything else first, while it is still held
   if (ROUGH.has(t)) return p.restOnly ? 3 : 2;
   if (WALL.has(t)) return p.restOnly ? 3 : 4;
   if (t === 'flat') return 5;
@@ -113,7 +115,8 @@ export function smartOrder(allOps, ctx = {}) {
     else if (ph === 4) reasons.push(`Moved ${nm(o)} after roughing: finish only after the bulk material is gone.`);
     else if (ph === 3) reasons.push(`Moved ${nm(o)} after the main roughing: it cleans up what the big tool left.`);
     else if (ph === 2) reasons.push(`Moved ${nm(o)} earlier: rough out the bulk material first.`);
-    else if (ph === 1) reasons.push(`Moved ${nm(o)} early: centre-drilling comes before cutting.`);
+    else if (ph === 9) reasons.push(`Moved ${nm(o)} to the very end, as you asked.`);
+    else if (ph === 5.9) reasons.push(`Moved ${nm(o)} after the milling: the holes are marked on finished surfaces, just before drilling.`);
     else reasons.push(`Moved ${nm(o)} to the start: facing comes first.`);
   });
   const before = toolChanges(ops), after = toolChanges(seq);

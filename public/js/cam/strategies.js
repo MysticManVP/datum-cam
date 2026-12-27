@@ -74,6 +74,84 @@ export function cornerRelief(pts, mode, r) {
   return out;
 }
 
+// ---------------------------------------------------------------- a part in a much bigger piece of stock
+// Clearing a whole plate to free a small part is wasted time. With "around the part" the cutter stays over the part, and goes
+// past its edge only where a step along the edge is too narrow to clear from above it; one 2D contour then cuts the outside.
+// Sides with little stock stay open, so cuts still come in from outside there. Returns null when nothing has to be limited.
+const EXTRA = 1; // mm more than one cutter width beside the part: that much is cut away anyway
+export const wideStock = (stock, part, D) => [part.xmin - stock.xmin, stock.xmax - part.xmax, part.ymin - stock.ymin, stock.ymax - part.ymax].some(m => m > D + EXTRA);
+function partArea(ctx) {
+  const { q, tool, stock, part, tris } = ctx, D = tool.diameter, R = D / 2, rl = q.radialLeave || 0;
+  if (!/^around/i.test(q.area || '') || !tris || !wideStock(stock, part, D)) return null;
+  const shadow = outersOnly(sliceAbove(tris, part.zmin + 1e-3)); if (!shadow.length) return null;
+  const far = D + 5, open = [], small = m => m <= D + EXTRA;
+  const [l, r, f, b] = [part.xmin - stock.xmin, stock.xmax - part.xmax, part.ymin - stock.ymin, stock.ymax - part.ymax].map(small);
+  const x0 = l ? stock.xmin - far : part.xmin, x1 = r ? stock.xmax + far : part.xmax, y0 = f ? stock.ymin - far : part.ymin, y1 = b ? stock.ymax + far : part.ymax;
+  if (l) open.push(rectPath(x0, y0, part.xmin + 0.01, y1)); if (r) open.push(rectPath(part.xmax - 0.01, y0, x1, y1));
+  if (f) open.push(rectPath(x0, y0, x1, part.ymin + 0.01)); if (b) open.push(rectPath(x0, part.ymax - 0.01, x1, y1));
+  const reach = offsetRegion(shadow, R + rl, 0.01), inner = offsetRegion(shadow, R + rl - 0.1, 0.01);
+  // curved parts are finished with a ball that hangs over the edge: one cutter width is cleared beside them, not half
+  let slope = 0, whole = 0; for (let i = 0; i < tris.length; i += 9) {
+    const ax = tris[i + 3] - tris[i], ay = tris[i + 4] - tris[i + 1], az = tris[i + 5] - tris[i + 2], bx = tris[i + 6] - tris[i], by = tris[i + 7] - tris[i + 1], bz = tris[i + 8] - tris[i + 2];
+    const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx, a = Math.hypot(nx, ny, nz); if (!a || nz < 0) continue; whole += a; const up = nz / a; if (up > 0.05 && up < 0.999) slope += a;
+  }
+  const curved = slope > whole * 0.01, memo = new Map();
+  const beside = paths => areaMM2(boolOp('inter', paths, inner)) < 0.05;
+  return {
+    // what roughing really cleared at this height: over the part, and past its edge only where that hangs together with it
+    cleared(z) {
+      const solid = sliceAbove(tris, z + 1e-3), at = this.at(z), free = solid.length ? boolOp('diff', at, offsetRegion(solid, R + rl - 0.1, 0.01)) : at;
+      return boolOp('union', [...shadow, ...splitRegion(free).filter(r => !beside(r.paths)).flatMap(r => r.paths)], []);
+    },
+    // where the centre of the cutter may be at this height
+    at(z) {
+      const k = z.toFixed(4); if (memo.has(k)) return memo.get(k);
+      const solid = sliceAbove(tris, z + 1e-3), step = solid.length ? boolOp('diff', shadow, offsetRegion(solid, rl + 0.05, 0.01)) : shadow;
+      const over = solid.length ? boolOp('diff', shadow, offsetRegion(solid, R + rl, 0.01)) : shadow;
+      const missed = step.length ? offsetRaw(offsetRaw(over.length ? boolOp('diff', step, offsetRaw(over, R, 0.01)) : step, -0.1, 0.01), 0.1, 0.01) : [];
+      const narrow = missed.length ? boolOp('inter', offsetRaw(missed, R + rl + 0.5, 0.01), reach) : [];
+      const ways = open.length && step.length ? boolOp('inter', open, offsetRaw(step, D, 0.05)) : []; // in from outside, but only beside what is cut here
+      const past = curved && step.length ? boolOp('inter', reach, offsetRaw(step, D, 0.05)) : [];
+      const out = boolOp('union', [...shadow, ...narrow, ...ways, ...past], []);
+      memo.set(k, out); return out;
+    },
+    // stock beside the part only: the outline cut takes that
+    beside,
+    inner: offsetRegion(shadow, R + rl - 0.05, 0.01),
+  };
+}
+// Which cells of a grid lie inside a region
+function regionMask(paths, g) {
+  const out = new Uint8Array(g.nx * g.ny), P = paths.map(toMM);
+  for (let j = 0; j < g.ny; j++) {
+    const y = g.y0 + j * g.res + 1e-7, hits = [];
+    for (const p of P) for (let i = 0, n = p.length; i < n; i++) { const a = p[i], b = p[(i + 1) % n]; if ((a[1] > y) !== (b[1] > y)) hits.push([a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), b[1] > a[1] ? 1 : -1]); }
+    hits.sort((a, b) => a[0] - b[0]);
+    for (let h = 0, w = 0; h < hits.length - 1; h++) { w += hits[h][1]; if (!w) continue; for (let i = Math.max(0, Math.ceil((hits[h][0] - g.x0) / g.res)), e = Math.min(g.nx - 1, Math.floor((hits[h + 1][0] - g.x0) / g.res)); i <= e; i++) out[j * g.nx + i] = 1; }
+  }
+  return out;
+}
+// A pass that now starts at the edge of standing stock slides in: back along its own first 4 mm, sinking 1 mm to the start
+const slideIn = (pts, closed) => {
+  if (closed) return pts; const way = [pts[0]]; let l = 0; for (let i = 1; i < pts.length && l < 4; i++) { l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); way.push([...pts[i], l]); }
+  return l < 1 ? pts : [...way.slice(1).reverse().map(q => [q[0], q[1], q[2] + q[3] / l]), ...pts];
+};
+// Finishing: only where roughing around the part has cleared the way at that height, so never beside an outside wall that
+// still stands in the stock. (what is cleared high up is cleared less deep down, so a height is rounded down)
+// drop: how much deeper it must be clear too. Roughing goes down in steps, so a ball on a slope past the edge needs a whole step.
+function overPart(ctx, passes, drop = Math.min(3, ctx.q._maxDOC || 3)) {
+  const a = partArea(ctx); if (!a) return passes;
+  const { part, tool } = ctx, m = tool.diameter + 1, res = Math.max(0.15, Math.sqrt((part.xmax - part.xmin + 2 * m) * (part.ymax - part.ymin + 2 * m) / 4e5)), step = Math.max(1, (part.zmax - part.zmin) / 30);
+  const g = { x0: part.xmin - m, y0: part.ymin - m, res, nx: Math.ceil((part.xmax - part.xmin + 2 * m) / res) + 1, ny: Math.ceil((part.ymax - part.ymin + 2 * m) / res) + 1 }, inner = regionMask(a.inner, g), masks = new Map();
+  const maskAtZ = z => { const k = Math.max(0, Math.floor((z - drop - part.zmin) / step + 1e-6)); if (!masks.has(k)) masks.set(k, regionMask(a.cleared(part.zmin + k * step), g)); return masks.get(k); };
+  const ok = p => { const i = Math.round((p[0] - g.x0) / res), j = Math.round((p[1] - g.y0) / res); if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) return false; const k = j * g.nx + i; return !!inner[k] && !!maskAtZ(p[2])[k]; };
+  return passes.flatMap(p => {
+    const pts = densify(p.pts, 0.4, p.closed), z = new Map(); if (pts.every(ok)) return [p];
+    pts.forEach(q => z.set(q[0] + ',' + q[1], q)); // (clipPolyline asks by x and y only)
+    return clipPolyline(pts, (x, y) => ok(z.get(x + ',' + y)), p.closed).filter(r => polyLength(r.pts) > 0.4).map(r => ({ ...p, pts: simplify(slideIn(r.pts, r.closed), Math.min(0.005, (ctx.q.tolerance || 0.01) / 2)), closed: r.closed }));
+  });
+}
+
 const SLOTTING = new Set(['contour2d', 'slot', 'trace', 'engrave', 'chamfer2d']);
 const FINISH3D = new Set(['steepShallow', 'parallel', 'contour', 'scallop', 'pencil', 'spiral', 'radial', 'morphedSpiral', 'project', 'ramp']);
 
@@ -295,14 +373,19 @@ function clearingExact(ctx) {
     if (!keepMemo.has(k)) { const reg = sliceRound(tris, z - al + 1e-3, ctx.walls); keepMemo.set(k, reg.length ? cleanPaths(offsetRegion(reg, R + rl, kTol)) : []); }
     return keepMemo.get(k);
   };
+  const around = partArea(ctx), edge = offsetRaw([rect], R, aTol);
   const cutAt = z => {
     const k = z.toFixed(5);
-    if (!cutMemo.has(k)) cutMemo.set(k, boolOp('diff', rr1, keepAt(z)));
+    if (!cutMemo.has(k)) {
+      let c = boolOp('diff', rr1, keepAt(z));
+      if (around && c.length) { c = boolOp('inter', c, around.at(z - al)); c = offsetRaw(offsetRaw(c, -0.05, aTol), 0.05, aTol); c = splitRegion(c).filter(r => !around.beside(r.paths)).flatMap(r => r.paths); }
+      cutMemo.set(k, c);
+    }
     return cutMemo.get(k);
   };
 
   // all rings of one connected region of T
-  const growRegion = (comp, E0, E0g, keep, pclip) => {
+  const growRegion = (comp, E0, E0g, keep, pclip, off) => {
     const Ci = comp.paths, region = { rings: [], finish: [], helix: null };
     const ciZone = offsetRaw(Ci, 0.05, aTol);
     const open = areaMM2(boolOp('inter', Ci, E0g)) > 0.02;
@@ -372,8 +455,8 @@ function clearingExact(ctx) {
       remain = areaMM2(boolOp('diff', Ci, E));
       if (grew < 1e-5) break;
     }
-    if (keep.length) {
-      const wall = offsetRaw(keep, 0.02, aTol);
+    if (keep.length || off) {
+      const wall = [...offsetRaw(keep, 0.02, aTol), ...(off || [])];
       for (const path of Ci) for (const pc of splitClosed([...path, path[0]], wall)) if (polyLength(pc.closed ? closeLoopMM(pc.pts) : pc.pts) >= 0.3) region.finish.push(pc);
     }
     return region;
@@ -383,8 +466,12 @@ function clearingExact(ctx) {
     const comps = splitRegion(T).filter(c => c.area > (0.5 * so) ** 2);
     if (!comps.length) return [];
     const keep = keepAt(z), E0g = offsetRaw(E0, so + 0.05, aTol);
-    const pclip = boolOp('diff', rrZone, offsetRaw(keep, 0.01, aTol));
-    return comps.map(c => growRegion(c, E0, E0g, keep, pclip)).filter(r => r.rings.length || r.finish.length || r.helix);
+    let pclip = boolOp('diff', rrZone, offsetRaw(keep, 0.01, aTol)), off = null;
+    if (around) { // the limit of the area counts as a wall: followed once, at the end
+      const lim = around.at(z - al); pclip = boolOp('inter', pclip, offsetRaw(lim, -0.06, aTol)); off = boolOp('diff', edge, offsetRaw(lim, -0.08, aTol));
+      if (keep.length) off = boolOp('union', off, offsetRaw(keep, 0.08, aTol));
+    }
+    return comps.map(c => growRegion(c, E0, E0g, keep, pclip, off)).filter(r => r.rings.length || r.finish.length || r.helix);
   };
 
   const passes = [];
@@ -502,7 +589,7 @@ function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
     outside[k] = inRect(stock, x, y, 0) ? 0 : 1;
   }
   const passes = [];
-  const step = g.res * 0.5;
+  const step = g.res * 0.5, around = enclosedOnly ? null : partArea(ctx);
   let zPrev = top;
   for (const z of levels) {
     const allowed = new Uint8Array(nx * ny);
@@ -511,6 +598,13 @@ function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
       const c = Cl.data[k];
       allowed[k] = inBound[k] && (c <= NEG || c + q.axialLeave <= z + 1e-6) ? 1 : 0;
       if (allowed[k]) any = true;
+    }
+    if (around && any) {
+      const over = regionMask(around.at(z - q.axialLeave), g), inner = regionMask(around.inner, g);
+      for (let k = 0; k < allowed.length; k++) if (!over[k]) allowed[k] = 0;
+      const { labels, count } = label(allowed, nx, ny), onPart = new Uint8Array(count);
+      for (let k = 0; k < allowed.length; k++) if (labels[k] >= 0 && inner[k]) onPart[labels[k]] = 1;
+      any = false; for (let k = 0; k < allowed.length; k++) { if (labels[k] >= 0 && !onPart[labels[k]]) allowed[k] = 0; if (allowed[k]) any = true; }
     }
     if (rest) {
       // rest machining: only where material is still left at this level (from earlier operations)
@@ -633,16 +727,20 @@ function face(ctx) {
   const levels = top - bottom > 1e-3 ? levelsFrom(top, bottom, q.stepdown) : [bottom];
   const ext = R + (q.passExtension === '' || q.passExtension == null || !Number.isFinite(Number(q.passExtension)) ? 2 : Math.max(0, Number(q.passExtension))); // 0 is allowed
   const a = (Number(q.angle) || 0) * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), vx = -uy, vy = ux;
-  const cs = [[stock.xmin, stock.ymin], [stock.xmax, stock.ymin], [stock.xmax, stock.ymax], [stock.xmin, stock.ymax]];
-  const us = cs.map(c => c[0] * ux + c[1] * uy), vs = cs.map(c => c[0] * vx + c[1] * vy);
-  const u0 = Math.min(...us) - ext, u1 = Math.max(...us) + ext, v0 = Math.min(...vs), v1 = Math.max(...vs);
+  const corners = r => [[r.xmin, r.ymin], [r.xmax, r.ymin], [r.xmax, r.ymax], [r.xmin, r.ymax]], span = (r, x, y) => { const v = corners(r).map(c => c[0] * x + c[1] * y); return [Math.min(...v), Math.max(...v)]; };
+  let [u0, u1] = span(stock, ux, uy), [v0, v1] = span(stock, vx, vy), a0 = v0 + R * 0.5, a1 = v1 - R * 0.5, s0 = u0 - ext, s1 = u1 + ext;
+  if (/^around/i.test(q.area || '') && wideStock(stock, part, tool.diameter)) { // only over the part: the middle of the cutter goes as far as its edge
+    const [pu0, pu1] = span(part, ux, uy), [pv0, pv1] = span(part, vx, vy), wide = m => m > tool.diameter + EXTRA;
+    if (wide(pu0 - u0)) s0 = pu0; if (wide(u1 - pu1)) s1 = pu1; if (wide(pv0 - v0)) a0 = pv0; if (wide(v1 - pv1)) a1 = pv1;
+  }
   const lines = [];
-  for (let v = v0 + R * 0.5; ; v += so) { lines.push(Math.min(v, v1 - R * 0.5)); if (v >= v1 - R * 0.5) break; }
+  if (a1 <= a0) lines.push((a0 + a1) / 2);
+  else { const n = Math.max(1, Math.ceil((a1 - a0) / so - 1e-6)); for (let i = 0; i <= n; i++) lines.push(a0 + (a1 - a0) * i / n); }
   const passes = [];
   for (const z of levels) {
     const pts = [];
     lines.forEach((v, i) => {
-      const s = i % 2 ? [u1, u0] : [u0, u1];
+      const s = i % 2 ? [s1, s0] : [s0, s1];
       for (const u of s) pts.push([u * ux + v * vx, u * uy + v * vy, z]);
     });
     passes.push({ pts, closed: false, entry: 'plunge', zTop: z, noReverse: true });
@@ -1115,9 +1213,35 @@ function orderHoles(holes, shorten = false) {
   return shorten ? shortenHoleRoute(out) : out;
 }
 
+// The highest material still standing where a tool of radius r goes down; the top of the stock when that isn't known
+function stockOver(ctx, x, y, r) {
+  if (!ctx.left) return ctx.stock.zmax;
+  let top = stockAt(ctx, x, y);
+  for (const f of [0.5, 1]) for (let k = 0; k < 16; k++) top = Math.max(top, stockAt(ctx, x + r * f * Math.cos(k * Math.PI / 8), y + r * f * Math.sin(k * Math.PI / 8)));
+  return top;
+}
+// A spot drill only marks where a hole goes. It is never a drill, whatever an operation asks for.
+export const SPOT = { depth: 0.5, max: 1 };
+function spotDepth(ctx) {
+  const want = typeof ctx.q.spotOnly === 'boolean' ? (ctx.q.spotOnly ? SPOT.depth : 0) : Number(ctx.q.spotOnly);
+  if (ctx.tool.type !== 'spot') return want > 0 ? want : 0;
+  if (!(want > 0)) return SPOT.depth;
+  if (want > SPOT.max) ctx.warn.push(`Spot depth ${+want.toFixed(2)} → ${SPOT.max} mm: a spot drill only marks the hole`);
+  return Math.min(want, SPOT.max);
+}
+
 function drill(ctx) {
   const { tool, q, stock } = ctx;
-  const all = holeList(ctx);
+  let all = holeList(ctx);
+  const spot = spotDepth(ctx);
+  if (tool.type === 'spot' && ctx.left) { // material over the hole would be drilled through on the way down
+    const buried = all.filter(h => stockOver(ctx, h.x, h.y, tool.diameter / 2) - (h.top - spot) > SPOT.max + 0.05);
+    if (buried.length) {
+      const deep = Math.max(...buried.map(h => stockOver(ctx, h.x, h.y, tool.diameter / 2) - h.top)), text = `${buried.length} hole(s) still have up to ${deep.toFixed(1)} mm of material on top. A spot drill can’t go through that: clear it with an operation before this one`;
+      if (buried.length === all.length) throw new Error(text);
+      ctx.warn.push(`Skipped: ${text}`); all = all.filter(h => !buried.includes(h));
+    }
+  }
   // a drill bigger than the hole would ruin it (e.g. a 5 mm drill in a 4.2 mm hole meant for an M5 thread)
   const fits = tool.type === 'drill' ? all.filter(h => tool.diameter <= h.diameter + 0.05) : all;
   if (fits.length < all.length) ctx.warn.push(`Skipped ${all.length - fits.length} hole(s) smaller than the Ø${tool.diameter} drill`);
@@ -1130,13 +1254,13 @@ function drill(ctx) {
   const moves = [];
   const M = (t, x, y, z) => moves.push({ t, x, y, z });
   for (const h of holes) {
-    const rPlane = Math.max(h.top, stock.zmax) + 1.5;
+    const rPlane = Math.max(h.top, stockOver(ctx, h.x, h.y, tool.diameter / 2)) + 1.5;
     let zb = h.bottom;
-    if (Number(q.spotOnly) > 0) zb = h.top - Number(q.spotOnly);
+    if (spot) zb = h.top - spot;
     else if (h.through && q.tipThrough) zb = h.bottom - tipLen - (Number(q.breakthrough) || 0);
     if (!moves.length) M(RAPID, h.x, h.y, safeZ);
     M(RAPID, h.x, h.y, retractZ); M(RAPID, h.x, h.y, rPlane);
-    if (q.cycle === 'drill' || q.cycle === 'dwell' || Number(q.spotOnly) > 0) {
+    if (q.cycle === 'drill' || q.cycle === 'dwell' || spot) {
       M(PLUNGE, h.x, h.y, zb);
       if (q.cycle === 'dwell') moves.push({ t: 4, x: Number(q.dwell) || 0.3, y: 0, z: zb, dwell: true, px: h.x, py: h.y });
     } else {
@@ -1218,7 +1342,7 @@ function bore(ctx) {
   for (const h of holes) {
     const rh = h.diameter / 2 - R - q.radialLeave;
     if (rh < 0.02) { ctx.warn.push(`Hole Ø${h.diameter} too small for Ø${tool.diameter} tool`); continue; }
-    const top = Math.max(h.top, stock.zmax) , zb = h.bottom + q.axialLeave;
+    const top = Math.max(h.top, stockOver(ctx, h.x, h.y, h.diameter / 2)), zb = h.bottom + q.axialLeave;
     if (!moves.length) M(RAPID, [h.x + rh, h.y, safeZ]);
     M(RAPID, [h.x + rh, h.y, retractZ]); M(RAPID, [h.x + rh, h.y, top + 1]);
     const hx = helixPts(h.x, h.y, rh, top + 0.5, zb, pitch, q.direction !== 'conventional');
@@ -1253,7 +1377,7 @@ function circular(ctx) {
   for (const h of orderHoles(holeList(ctx), !!ctx.q.shortRoute)) {
     const rmax = h.diameter / 2 - R - q.radialLeave;
     if (rmax < 0.02) { ctx.warn.push(`Hole Ø${h.diameter} too small for Ø${tool.diameter} tool`); continue; }
-    const top = Math.max(h.top, stock.zmax);
+    const top = Math.max(h.top, stockOver(ctx, h.x, h.y, h.diameter / 2));
     let zPrev = top;
     for (const z of levelsFrom(top, h.bottom + q.axialLeave, q.stepdown)) {
       const rs = [];
@@ -1826,8 +1950,8 @@ export function runStrategy(type, ctx) {
     case 'bore': return bore(ctx);
     case 'circular': return circular(ctx);
     case 'thread': return thread(ctx);
-    case 'parallel': { const fp = finishPrep(ctx); return { passes: rasterPasses(ctx, fp, Number(q.angle) || 0, q.zigzag !== false), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
-    case 'scallop': { const fp = finishPrep(ctx); return { passes: scallopPasses(ctx, fp), cl: fp.Cl, stayDown: q.stayDown, ordered: 'nn' }; }
+    case 'parallel': { const fp = finishPrep(ctx); return { passes: overPart(ctx, rasterPasses(ctx, fp, Number(q.angle) || 0, q.zigzag !== false)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
+    case 'scallop': { const fp = finishPrep(ctx); return { passes: overPart(ctx, scallopPasses(ctx, fp)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'nn' }; }
     case 'contour': case 'ramp': {
       const fp = finishPrep(ctx, null);
       const top = q.top ?? part.zmax, bottom = q.bottom ?? part.zmin;
@@ -1838,6 +1962,9 @@ export function runStrategy(type, ctx) {
         const zb = Math.min(...passes.map(p => p.level));
         passes = passes.map(p => p.level === zb ? springCopy(p, q.springPasses) : p);
       }
+      { // walls inside the outline; when there are none, this is about the outside after all
+        const inside = overPart(ctx, passes, 0); if (!inside.length && passes.length) ctx.warn.push('Goes round the outside walls. In a big piece of stock, cut the outside with a 2D Contour first: that is much faster.'); else passes = inside;
+      }
       return { passes, cl: fp.Cl, stayDown: q.stayDown, ordered: 'level' };
     }
     case 'steepShallow': {
@@ -1846,15 +1973,15 @@ export function runStrategy(type, ctx) {
       const shallow = q.shallowMode === 'parallel' ? rasterPasses(ctx, fpS, 45, true) : scallopPasses(ctx, fpS);
       const fpA = finishPrep({ ...ctx, q: { ...q, minSlope: 0, maxSlope: 90 } });
       const levels = addFloorLevels(ctx, mergeWaterlineLevels(ctx, levelsFrom(q.top ?? part.zmax, q.bottom ?? part.zmin, q.stepdown)), q.top ?? part.zmax, q.bottom ?? part.zmin);
-      const steep = waterline(ctx, fpA, levels, t, 90, false);
-      return { passes: [...shallow, ...steep], cl: fpA.Cl, stayDown: q.stayDown, ordered: 'nn' };
+      const steep = overPart(ctx, waterline(ctx, fpA, levels, t, 90, false), 0);
+      return { passes: [...overPart(ctx, shallow), ...steep], cl: fpA.Cl, stayDown: q.stayDown, ordered: 'nn' };
     }
     case 'pencil': return pencil(ctx);
     case 'horizontal': return flatOps(ctx, false);
     case 'flat': return flatOps(ctx, true);
-    case 'spiral': { const fp = finishPrep(ctx); return { passes: spiral(ctx, fp), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
-    case 'radial': { const fp = finishPrep(ctx); return { passes: radial(ctx, fp), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
-    case 'morphedSpiral': { const fp = finishPrep(ctx); return { passes: morphedSpiral(ctx, fp), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
+    case 'spiral': { const fp = finishPrep(ctx); return { passes: overPart(ctx, spiral(ctx, fp)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
+    case 'radial': { const fp = finishPrep(ctx); return { passes: overPart(ctx, radial(ctx, fp)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
+    case 'morphedSpiral': { const fp = finishPrep(ctx); return { passes: overPart(ctx, morphedSpiral(ctx, fp)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
     case 'vcarve': return vcarve(ctx);
     case 'project': {
       const fp = finishPrep({ ...ctx, q: { ...q, minSlope: 0, maxSlope: 90 } });
