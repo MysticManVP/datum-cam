@@ -26,6 +26,8 @@ app.whenReady().then(async () => {
     throw new Error(`Timed out waiting for: ${what}`);
   };
   const step = msg => console.log('·', msg);
+  const shots = (process.argv.find(a => a.startsWith('--shots=')) || '').slice(8); // folder for screenshots
+  const shot = async name => { if (!shots) return; wc.invalidate(); await new Promise(r => setTimeout(r, 700)); await wc.capturePage(); await new Promise(r => setTimeout(r, 250)); fs.writeFileSync(path.join(shots, name + '.png'), (await wc.capturePage()).toPNG()); };
   await until("document.querySelector('#reviewJob')?.onclick");
   await run(`window.q = s => document.querySelector(s); window.click = s => q(s).click();
     window.button = t => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === t);
@@ -101,6 +103,25 @@ app.whenReady().then(async () => {
   await until("q('#simSlider').value === '400' && !q('#simCmp').checked", 'slider');
   await run("click('#simResume')"); await until("q('#rsOk')", 'restart file from the middle'); await run("click('#rsNo')");
 
+  step('Tool length sensor: settings, guides, program and restart file');
+  await run("window.saved = null; window.realUrl = URL.createObjectURL; URL.createObjectURL = b => { if (b.type === 'text/plain') b.text().then(t => window.saved = t); return realUrl.call(URL, b); }; true");
+  const pick = (sel, v) => run(`q('${sel}').value = '${v}'; q('${sel}').dispatchEvent(new Event('change'))`);
+  await run("click('#quickPost')"); await until("q('#pTc')", 'post dialog');
+  await pick('#pPost', 'grblHAL'); await pick('#pTc', 'sensor');
+  await run("click('#pGuide')"); await until("/EVERY JOB/.test(q('.modal-body').textContent) && /\\$341=3/.test(q('.modal-body').textContent)", 'sensor guide'); await shot('sensor-guide'); await run("click('#gdOk')");
+  await until("q('#pPauseGuide')", 'back in the post dialog'); await run("click('#pPauseGuide')"); await until("/PAUSE BUTTON/.test(q('.modal-body').textContent)", 'pause guide'); await shot('pause-guide'); await run("click('#gdOk')");
+  await until("q('#pTc')?.value === 'sensor'", 'choice kept'); await run("click('#pPreview')"); await until("/M30/.test(q('#pPrev').textContent)", 'program');
+  const prog = await run("q('#pPrev').textContent"); await shot('post-sensor');
+  assert.match(prog, /height check[\s\S]*M0[\s\S]*G49\nG10 L20 P1 Z\S+\n[\s\S]*M61 Q0[\s\S]*T1 M6\n\$TLR\nG49/); assert.match(prog, /^G53 G0 Z-3$/m); assert.doesNotMatch(prog, /^G53 G0 Z0$/m);
+  assert.equal(await run("document.querySelectorAll('#pCheck .bad').length"), 0, await run("q('#pCheck').textContent"));
+  await run("click('#pCancel'); click('#simResume')"); await until("q('#rsStart')", 'restart asks what happened');
+  assert.match(await run("q('#rsTool').textContent"), /set Z zero again/); await shot('restart');
+  await pick('#rsStart', 'keep'); assert.match(await run("q('#rsTool').textContent"), /Don.t set zero again/);
+  await run("click('#rsOk')"); await until('window.saved', 'restart file'); const again = await run('window.saved');
+  assert.match(again, /M61 Q0[\s\S]*T1 M6/); assert.doesNotMatch(again, /G10|TLR/); assert.match(again, /M30\s*$/);
+  await run("click('#quickPost')"); await until("q('#pTc')"); await pick('#pTc', 'pause'); await run("click('#pPreview')"); await until("/M30/.test(q('#pPrev').textContent)");
+  await run("click('#pCancel'); URL.createObjectURL = realUrl; true");
+
   step('The result follows edits, and closes when nothing is left');
   await run("button('Drill').click()");
   await until("/Updating/.test(q('#simTitle').textContent)", 'worked out again after adding a hole');
@@ -119,7 +140,7 @@ app.whenReady().then(async () => {
   for (const n of names.slice(1)) {
     const g = sets[folder][n].split('\n').filter(l => l && !l.startsWith('('));
     const s = g.findIndex(l => /M3$/.test(l));
-    assert.ok(g[s - 1] === 'G53 G0 Z0' && /^G4 P/.test(g[s + 1]) && /^G0 X\S+ Y\S+$/.test(g[s + 2]), n + ' starts safely by itself');
+    assert.ok(/^G53 G0 Z-?\d/.test(g[s - 1]) && /^G4 P/.test(g[s + 1]) && /^G0 X\S+ Y\S+$/.test(g[s + 2]), n + ' starts safely by itself');
     assert.equal(g.filter(l => l === 'M30').length, 1);
   }
   await run("document.querySelectorAll('.toast').forEach(t => t.remove()); click('#pEach')"); await until(saved, 'saved again');

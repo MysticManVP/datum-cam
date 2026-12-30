@@ -62,4 +62,22 @@ assert.ok(big.warn.some(w => /too big for the Ø4.2/.test(w)), big.warn.join(' |
 // explicit size and pitch still work, on the holes that match it
 const m6 = run(mill, { threadDia: 6, pitch: 1, holeSelect: 'all detected' });
 assert.ok(m6.warn.length >= 0 && m6.moves.length);
+// outside threads: always clockwise (climb), so right-hand goes down and left-hand goes up; the way in, out and to the
+// next pass stays clear of the boss
+for (const rightHand of [true, false]) {
+  const D = 14, pitch = 1.5, h = { x: 40, y: 40, diameter: D, top: 20, bottom: 8, through: false }, w = [];
+  const { q } = resolveParams('thread', { ...opDefaults('thread'), internal: false, threadDia: D, pitch, rightHand, holeSelect: 'all detected' }, mill, {});
+  const ms = runStrategy('thread', { H, tool: mill, q, stock, part, warn: w, tris: T, holes: [h], fixtures: [] }).moves, R = mill.diameter / 2, r = D / 2 + R;
+  let turn = 0, dz = 0, n = 0;
+  for (let i = 1; i < ms.length; i++) {
+    const a = ms[i - 1], b = ms[i], on = m => Math.abs(Math.hypot(m.x - h.x, m.y - h.y) - r) < 1e-3;
+    for (let s = 0; s <= 20; s++) { // nowhere closer to the boss than the finished thread
+      const x = a.x + (b.x - a.x) * s / 20 - h.x, y = a.y + (b.y - a.y) * s / 20 - h.y, z = a.z + (b.z - a.z) * s / 20;
+      if (z < h.top - 1e-6) assert.ok(Math.hypot(x, y) > r - 0.02, `outside thread cuts into the boss at move ${i}: ${Math.hypot(x, y).toFixed(2)} < ${r}`);
+    }
+    if (b.t === 1 && a.t === 1 && on(a) && on(b)) { turn += Math.sign((a.x - h.x) * (b.y - h.y) - (a.y - h.y) * (b.x - h.x)); dz += b.z - a.z; n++; }
+  }
+  assert.ok(n > 100, 'finds the helix: ' + n + ' ' + w.join(' | '));
+  assert.ok(turn < 0, 'clockwise outside = climb'); assert.equal(Math.sign(dz), rightHand ? -1 : 1, (rightHand ? 'right' : 'left') + '-hand outside thread');
+}
 console.log('thread milling tests passed');

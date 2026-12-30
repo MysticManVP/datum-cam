@@ -95,8 +95,18 @@ export function fitArcs(points, tol = 0.005) {
 // operator pauses between groups (postSetups). A single group with multi=false is the classic postProcess.
 // The tool number becomes part of the program, so only a whole number may get in.
 const toolNo = t => { if (!Number.isInteger(t.number) || t.number < 0) throw new Error(`Tool “${t.name || ''}” needs a whole tool number`); return t.number; };
+// Tool length sensor: who measures the tools. 'ncsender' = its Manual Tool Changer plugin takes over at M6,
+// 'grblhal' = the controller does it by itself ($341=3, sensor position in G59.3).
+export function sensorProblem(post, sensor = {}, homed = true) {
+  if (sensor?.by === 'ncsender' ? !['grblHAL', 'grbl'].includes(post) : post !== 'grblHAL') return `The tool length sensor option needs a grblHAL controller${sensor?.by === 'ncsender' ? ' or GRBL, run from ncSender' : ''}. Pick the grblHAL post, or another way to change tools.`;
+  return homed ? '' : 'The tool length sensor needs a machine that homes (limit switches). Turn on “My machine homes” in Settings, or pick another way to change tools.';
+}
 function buildProgram(groups, opts, multi) {
-  const P = POSTS[opts.post] || POSTS.grbl;
+  let P = POSTS[opts.post] || POSTS.grbl;
+  // Without homing, machine Z zero is just where the machine was switched on, so it can't be used as "all the way up".
+  if (opts.homed === false) P = { ...P, g53: false };
+  const sensor = opts.toolChange === 'sensor' ? { by: 'grblhal', check: true, ...(opts.sensor || {}) } : null;
+  if (sensor) { const why = sensorProblem(opts.post, sensor, opts.homed !== false); if (why) throw new Error(why); }
   const inch = opts.units === 'inch';
   const k = inch ? 1 / 25.4 : 1;
   const dec = inch ? 4 : 3;
@@ -125,20 +135,23 @@ function buildProgram(groups, opts, multi) {
   lines.push(cmt('Verify in simulation and dry-run above the stock before cutting.'));
   const tools = [...new Map(allEntries.filter(e => e.tool).map(e => [e.tool.number, e.tool])).values()];
   for (const t of tools) lines.push(cmt(`T${t.number} D=${fmt(t.diameter * k, dec)} ${t.type}${t.name ? ' ' + t.name : ''}`));
-  out(`G90 G94 G17 ${inch ? 'G20' : 'G21'}`);
+  const modes = `G90 G94 G17 ${inch ? 'G20' : 'G21'}`;
+  out(modes);
   let cur = { x: null, y: null, z: null, f: null, g: null };
   const resetCur = () => { cur = { x: null, y: null, z: null, f: null, g: null }; };
   // Spindle state as the controller sees it: the running speed, or null when it is (or may be) stopped:
   // at program start, after a tool change and after any pause, where the operator may have stopped it.
   let spindleRpm = null;
   const spinWait = Math.max(0, Number(opts.spindleDelay ?? 5) || 0);
-  // Straight up to machine Z zero (the top on a homed machine), X and Y stay where they are.
-  // Marlin has no machine coordinates, so it goes to the safe height instead.
+  // Straight up to the top of the Z travel (machine Z zero, less a small gap so it stays off the limit switch), X and Y
+  // stay where they are. Marlin and machines that don't home have no such height, so they go to the safe height instead.
+  const topGap = Math.max(0, Number(opts.topGap) || 0);
   let atTop = false; // just retracted: X and Y have not moved since
+  let pos = null;    // where the tool is, in part coordinates (mm), or null when that isn't known
   const retractTop = () => {
     const Z = fmt(((opts.safeZ ?? 10) - wcs[2]) * k, dec);
-    out(P.g53 ? 'G53 G0 Z0' : 'G0 Z' + Z);
-    resetCur();
+    out(P.g53 ? `G53 G0 Z${fmt(-topGap * k, dec)}` : 'G0 Z' + Z);
+    resetCur(); pos = null;
     if (!P.g53) { cur.z = Z; cur.g = 'G0'; }
     atTop = true;
   };
@@ -150,8 +163,12 @@ function buildProgram(groups, opts, multi) {
     if (spinWait > 0) dwellLine(spinWait);
     spindleRpm = rpm;
   };
-  // A pause the operator resumes by hand: spindle and coolant off, Z up, then M0 / M1.
-  const pauseLine = code => { out('M5'); out('M9'); retractTop(); spindleRpm = null; out(code); };
+  // After anything that hands control to somebody else (a pause, a tool change, the user's own code) the units, the
+  // positioning mode and the work offset are set again, in case they were changed meanwhile.
+  const remode = () => { out(modes); out(curWO); resetCur(); pos = null; };
+  // A pause the operator resumes by hand: Z up first (so the cutter doesn't stop inside the material), then spindle and
+  // coolant off, then M0 / M1.
+  const pauseLine = code => { retractTop(); out('M5'); out('M9'); spindleRpm = null; out(code); remode(); };
   // Right after retractTop, go over the first point at that
   // height and only then down to the safe height, so nothing moves sideways near the part.
   const approach = (mx, my, mz) => {
@@ -161,6 +178,52 @@ function buildProgram(groups, opts, multi) {
     const safe = opts.safeZ ?? 10;
     const Z = fmt((safe - wcs[2]) * k, dec);
     if (mz < safe && cur.z !== Z) { out(`G0 Z${Z}`); cur.z = Z; }
+  };
+  // From one operation to the next without a stop: up, across, then down. Never across and down in one move, and never
+  // across below the safe height, which is above the stock and every clamp.
+  const crossTo = (mx, my, mz) => {
+    if (!pos || Math.hypot(mx - pos[0], my - pos[1]) < 1e-3) return;
+    const level = Math.max(pos[2], mz, opts.safeZ ?? 10);
+    const Z = fmt((level - wcs[2]) * k, dec), X = fmt((mx - wcs[0]) * k, dec), Y = fmt((my - wcs[1]) * k, dec);
+    if (Z !== cur.z) out(`G0 Z${Z}`);
+    out(`G0 X${X} Y${Y}`);
+    cur.g = 'G0'; cur.x = X; cur.y = Y; cur.z = Z; pos = [mx, my, level];
+  };
+  const firstPoint = entry => {
+    const m = entry.moves || [], holes = entry.op.type === 'tap' ? (entry.cycle || entry.op.cycle)?.holes : null;
+    if (holes?.length) return [holes[0].x, holes[0].y];
+    for (let i = 0; i < m.length; i += 4) if (m[i] !== 4) return [m[i + 1], m[i + 2]];
+    return null;
+  };
+  // Over the first cut at the safe height, slowly, then a stop so the operator can see that the zero is right.
+  const heightCheck = (n, entry) => {
+    const Z = fmt(((opts.safeZ ?? 10) - wcs[2]) * k, dec), p = firstPoint(entry);
+    if (p) out(`G0 X${fmt((p[0] - wcs[0]) * k, dec)} Y${fmt((p[1] - wcs[1]) * k, dec)}`);
+    if (sensor.check === false) { out(`G0 Z${Z}`); return; }
+    msgLine(`Going down slowly to ${Z} ${inch ? 'inch' : 'mm'} above your Z zero. Stop the machine if it goes lower`);
+    lines.push(`G1 Z${Z} F${fmt(500 * k, inch ? 2 : 0)} (height check)`);
+    msgLine(`CHECK: the tip of T${n} should now be ${Z} ${inch ? 'inch' : 'mm'} above your Z zero. If it is not, stop and set Z zero again. If it is, press start`);
+    out('M0'); out(modes); out(curWO);
+  };
+  // grblHAL measures the tools by itself ($341=3). It keeps the length of the last tool after a stop, skips measuring a
+  // tool it thinks is loaded already, and forgets its reference when it homes, so the program sets all of that itself.
+  const sensorChange = (tool, entry, first) => {
+    const n = toolNo(tool), safeZ = opts.safeZ ?? 10, Z = fmt((safeZ - wcs[2]) * k, dec);
+    const fresh = first && opts.sensorStart !== 'keep';
+    if (fresh) {
+      lines.push(cmt(`Set X, Y and Z zero with T${n} ${tool.name || ''} before you start. The other tools are measured on the sensor.`));
+      retractTop(); out('M5');
+      heightCheck(n, entry);
+      // The same height, now without any tool length: the zero belongs to this tool alone.
+      out('G49');
+      out(`G10 L20 P${woNum(curWO)} Z${Z}`);
+    } else if (first) retractTop();
+    else out(`G0 Z${Z}`); // not the top: with "restore position" on, a longer tool would be sent above the travel
+    out('M5');
+    if (first) out('M61 Q0'); // so the first tool is measured even when the controller thinks it's loaded
+    msgLine(`TOOL CHANGE: load T${n} ${tool.name || ''}, then press start. It is measured on the sensor`);
+    out(`T${n} M6`);
+    if (fresh) { out('$TLR'); out('G49'); } // this tool is the reference for all the others
   };
   let lastTool = null;
   let curWO = 'G54';
@@ -172,13 +235,14 @@ function buildProgram(groups, opts, multi) {
       lines.push(cmt(`Setup ${gi + 1}: ${grp.name || ''}`));
       if (gi > 0) {
         msgLine(`Turn the part / change setup for ${grp.name || 'next setup'} — set ${curWO} zero, then press start`);
+        const own = wcs; wcs = prevWcs; retractTop(); wcs = own; // still in the previous setup's offset
         out('M5');
         out('M9');
-        out(P.g53 ? 'G53 G0 Z0' : 'G0 Z' + fmt(((opts.safeZ ?? 10) - prevWcs[2]) * k, dec));
         out('M0');
+        out(modes);
         spindleRpm = null;
       }
-      resetCur();
+      resetCur(); pos = null;
     }
     out(curWO);
     for (const entry of grp.entries) {
@@ -190,19 +254,31 @@ function buildProgram(groups, opts, multi) {
       if (kind === 'pause') { if (text) msgLine(text); pauseLine('M0'); }
       else if (kind === 'optional stop') { if (text) msgLine(text); pauseLine('M1'); }
       else if (kind === 'message') { if (text) msgLine(text); }
-      else if (kind === 'custom code') { for (const l of String(p.manualText || '').split(/\r?\n/)) { const t = l.trim(); if (t) out(t); } spindleRpm = null; } // the code may stop the spindle or pause
+      else if (kind === 'custom code') { for (const l of String(p.manualText || '').split(/\r?\n/)) { const t = l.trim(); if (t) out(t); } spindleRpm = null; remode(); } // the code may stop the spindle, pause or change modes
       resetCur();
       continue;
     }
     const f = op.feeds || {};
     if (tool && lastTool !== tool.number) {
-      out('M5');
+      const first = lastTool === null;
+      if (!first && !sensor) retractTop(); // lift out before the spindle stops
+      if (!sensor) out('M5');
       spindleRpm = null;
       // tool-change mode: 'm6' (controller handles it), 'pause' (M0, re-zero by hand),
       // 'probe' (M0, then measure the new tool with a touch plate). Default follows the post.
+      // 'sensor' (every tool is measured on a fixed tool length sensor)
       const mode = opts.toolChange === 'probe' ? 'probe' : opts.toolChange === 'pause' ? 'pause' : opts.toolChange === 'm6' && P.toolChange === 'M6' ? 'm6' : (P.toolChange === 'M6' ? 'm6' : 'pause');
-      if (lastTool !== null || opts.forceFirstToolChange) {
-        retractTop(); // room to change the bit, and nothing slides sideways near the part
+      if (sensor?.by === 'grblhal') { sensorChange(tool, entry, first); remode(); }
+      else if (sensor) { // ncSender's plugin goes to the sensor and keeps the zero that was set with the first tool
+        // It only keeps that zero if it knew the tool when the zero was set, so check the height once it has measured.
+        // server/ncsender.js looks for the last sentence of this line.
+        const fresh = first && opts.sensorStart !== 'keep';
+        if (first) lines.push(cmt(`Set T${toolNo(tool)} as the current tool in ncSender, THEN set X, Y and Z zero with it. The other tools are measured on the sensor.`));
+        retractTop(); out('M5');
+        out(`T${toolNo(tool)} M6`); remode();
+        if (fresh && sensor.check !== false) { retractTop(); heightCheck(toolNo(tool), entry); }
+      } else if (!first || opts.forceFirstToolChange) {
+        if (first) retractTop(); // room to change the bit, and nothing slides sideways near the part
         if (mode === 'm6') { out(`T${toolNo(tool)} M6`); if (P.toolLength) out(`G43 H${toolNo(tool)}`); }
         else if (mode === 'probe') {
           const pr = { x: 0, y: 0, plate: 15, feed: 100, depth: 30, ...(opts.probe || {}) };
@@ -219,10 +295,11 @@ function buildProgram(groups, opts, multi) {
           lines.push(cmt('Remove the touch plate, then press Resume'));
           out('M0');
         } else { lines.push(cmt(`TOOL CHANGE: load T${tool.number} ${tool.name || ''}, re-zero Z, then press Resume`)); out('M0'); }
-      } else if (mode === 'm6') { out(`T${toolNo(tool)} M6`); if (P.toolLength) out(`G43 H${toolNo(tool)}`); }
+        remode();
+      } else if (mode === 'm6') { retractTop(); out(`T${toolNo(tool)} M6`); if (P.toolLength) out(`G43 H${toolNo(tool)}`); remode(); }
       else lines.push(cmt(`Load T${tool.number} ${tool.name || ''}`));
       lastTool = tool.number;
-      resetCur();
+      resetCur(); pos = null;
     }
     spindleOn(Math.round(f.rpm || 10000));
     if (f.coolant === 'flood') out('M8'); else if (f.coolant === 'mist' || f.coolant === 'air') out('M7');
@@ -283,7 +360,11 @@ function buildProgram(groups, opts, multi) {
     if (atTop) { // after start, a pause or a tool change: over the first point first, then down
       if (nMoves) { for (let i = 0; i < nMoves; i += 4) if (moves[i] !== 4) { approach(moves[i + 1], moves[i + 2], moves[i + 3]); break; } }
       else if (tapCy?.holes?.length) { const h = tapCy.holes[0]; approach(h.x, h.y, tapCy.safeZ ?? opts.safeZ ?? 10); }
+    } else {
+      const p = firstPoint(entry);
+      if (p) { let z = opts.safeZ ?? 10; if (nMoves) for (let i = 0; i < nMoves; i += 4) if (moves[i] !== 4) { z = moves[i + 3]; break; } crossTo(p[0], p[1], z); }
     }
+    for (let i = nMoves - 4; i >= 0; i -= 4) if (moves[i] !== 4) { pos = [moves[i + 1], moves[i + 2], moves[i + 3]]; break; }
     for (let i = 0; i < nMoves; i += 4) {
       const t = moves[i]; cap = caps ? caps[i / 4] : 0;
       if (t === 4) {
@@ -329,7 +410,8 @@ function buildProgram(groups, opts, multi) {
         out('G80');
       } else if (mode === 'floating') {
         out(`G0 Z${Zf(safeZ)}`);
-        for (const h of cy.holes) {
+        for (const [hi, h] of cy.holes.entries()) {
+          if (hi) out(`G0 Z${Zf(safeZ)}`); // over whatever is between two holes
           out(`G0 X${X(h)} Y${Y(h)}`);
           out(`G0 Z${Zf(cy.retractZ)}`);
           out(`G1 Z${Zf(h.bottom)} F${feedStr}`);
@@ -341,17 +423,20 @@ function buildProgram(groups, opts, multi) {
           out(`M3 S${rpm}`);
           dwellLine(1);
         }
+        out(`G0 Z${Zf(safeZ)}`);
       } else {
         throw new Error(`Rigid tapping needs a controller with a tapping cycle (G84). ${P.name} can't do it — switch the Tap operation to 'Floating holder' or use Thread mill.`);
       }
       resetCur();
+      const last = cy.holes.at(-1); pos = [last.x, last.y, safeZ];
     }
     if (f.coolant && f.coolant !== 'off') out('M9');
     }
   });
+  // Up first, then the spindle stops. The job ends with Z at the top.
+  if (P.upper) { out('G28 G91 Z0'); out('G90'); } else retractTop();
   out('M5');
-  out(P.upper ? 'G28 G91 Z0' : 'G0 Z' + fmt(((opts.safeZ ?? 10) - wcs[2]) * k, dec));
-  if (P.upper) out('G90');
+  if (sensor?.by === 'grblhal') out('G49'); // the zero fits the first tool again, ready for the next part
   out('M30');
   if (P.percent) lines.push('%');
   return lines.join('\n') + '\n';

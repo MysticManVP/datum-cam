@@ -37,14 +37,14 @@ export function parseFirmware(json) {
   walk(root.settings ?? root, 0);
   if (root.groups) walk(root.groups, 0); // settings may also be nested inside groups
   const str = v => (typeof v === 'string' ? v : v == null ? undefined : String(v));
-  return { settings, board: str(root.board), version: str(root.version ?? root.firmwareVersion), protocol: str(root.protocol), raw: json };
+  return { settings, board: str(root.board), version: str(root.firmwareVersion ?? root.version), protocol: str(root.protocol), raw: json };
 }
 
 const T341 = {
   0: 'Normal: tool changes are done by hand and the program stops at M6.',
   1: 'Manual touch off: you change the tool by hand, then touch it off on the work surface.',
-  2: 'Manual change plus tool length probe: the tool is probed at the G59.3 position.',
-  3: 'Manual change plus tool length probe at the current position.',
+  2: 'Manual change, then you start the tool length sensor yourself ($TPW) at the G59.3 position.',
+  3: 'Manual change, then every tool is measured by itself on the tool length sensor at the G59.3 position.',
   4: 'M6 is ignored: the controller does nothing on a tool change.',
 };
 
@@ -77,6 +77,7 @@ export function mapToMachine(fw, current = {}) {
   const info = {};
   if (has(13)) info.inchReports = s[13];
   if (has(22)) info.homing = s[22];
+  if (has(27)) info.pulloff = s[27];
   if (has(341)) { info.toolChange = s[341]; info.toolChangeText = T341[s[341]] || `Tool change mode ${s[341]}.`; }
   out.info = info;
   return out;

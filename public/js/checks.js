@@ -64,7 +64,7 @@ export function inspectMotion(code) {
     if (!line.trim()) continue;
     if (/[A-Z]\s*(?:[-+]?INFINITY|NAN|UNDEFINED)/.test(line)) badNumber = true;
     const words = [...line.matchAll(/([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))/g)];
-    let special = false; // probing, offsets and homing moves are not cutting moves
+    let special = /\(height check\)/i.test(raw); // probing, offsets, homing and the height check are not cutting moves
     for (const [, letter, num] of words) {
       const n = Number(num);
       if (letter === 'G') {

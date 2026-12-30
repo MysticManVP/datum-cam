@@ -46,7 +46,7 @@ const runPost = (pts, extra = {}) => postProcess([{ op: { name: 'A', type: 'pock
 // Re-trace the G-code (G0/G1/G2/G3, absolute XY, incremental I/J) into dense points; returns { pts, arcs }.
 const trace = code => {
   const pts = []; let x = 0, y = 0, z = 0, arcs = 0;
-  for (const ln of code.replace(/\nM5\nG0 Z[^\n]*\nM30\n$/, '\n').split('\n')) {
+  for (const ln of code.replace(/\nG53 G0 Z0\nM5\nM30\n$/, '\n').split('\n')) {
     const m = /^(G[0-3])\b(.*)$/.exec(ln.replace(/\(.*?\)/g, '').trim()); if (!m) continue;
     const w = {}; for (const mm of m[2].matchAll(/([XYZIJ])(-?[\d.]+)/g)) w[mm[1]] = +mm[2];
     const nx = w.X ?? x, ny = w.Y ?? y, nz = w.Z ?? z;
@@ -159,7 +159,8 @@ console.log('arc tests passed');
 console.log('fitArcs sparse-circle and corner tests passed');
 
 // ---- regression: output without the new features is byte-identical to the pre-change post
-// (hashes updated for the safe start: Z up to machine zero, spindle on, 5 s spin-up wait, then X/Y, then down)
+// (hashes updated for the safe start: Z up to machine zero, spindle on, 5 s spin-up wait, then X/Y, then down;
+// and for Z up before the spindle stops, modes set again after every pause, and Z at the top at the end)
 {
   const m2 = [
     { op: { name: 'A', type: 'face', feeds: { rpm: 18000, feed: 1000, plunge: 250, ramp: 500, coolant: 'flood' } }, tool: { number: 1, diameter: 6, type: 'flat' },
@@ -167,7 +168,7 @@ console.log('fitArcs sparse-circle and corner tests passed');
     { op: { name: 'B', type: 'drill', feeds: { rpm: 8000, feed: 480, plunge: 480 } }, tool: { number: 6, diameter: 5, type: 'drill' },
       moves: mv([0, 5, 5, 10], [2, 5, 5, -5], [4, 0.5, 0, -5], [0, 5, 5, 10]) },
   ];
-  const want = ['14e4e2a7bc', '2c56529f8f', '7a51c8c9ba', '5fc7e5b8ee', '31786500f4', 'b4b3d8ceab', '4cbdfb1b51', '4c6fdc8631', 'c09f64786b', '665ecce633', 'da098f821d', '518dc83bab', '3ed2c3b683', '38fe40bd97', '3d2a2ff466', '1c04ab6944'];
+  const want = ['71cbff1a0e', '26ef542786', '06bbd74042', '88cc1ef25b', 'a366b67288', '0213247427', '8771292a85', 'a1f87d8f90', '68fbb57d89', '188a3debbc', 'f6a0266d90', 'b2e162ba71', 'a52b28442a', 'e486e0dc86', '518c271c68', '3acbb2c0be'];
   const got = [];
   for (const post of Object.keys(POSTS)) for (const extra of [{}, { units: 'inch', toolChange: 'probe', spindleDelay: 2, forceFirstToolChange: true }])
     got.push(createHash('sha1').update(postProcess(m2, { post, units: 'mm', wcs: [3, 2, 1], safeZ: 15, programName: 't', ...extra })).digest('hex').slice(0, 10));
@@ -202,8 +203,8 @@ const tapEntry = mode => ({ op: { name: 'Tap M6', type: 'tap', feeds: { rpm: 400
   const cut = (name, tn, x) => ({ op: { name, type: 'face', feeds: { rpm: 10000, feed: 800, plunge: 200 } }, tool: { number: tn, diameter: 6, type: 'flat' }, moves: mv([0, x, 0, 5], [1, x, 5, -1]) });
   const prog = (post, m) => postProcess([cut('A', 1, 0), m, cut('B', 1, 0)], { post, units: 'mm', safeZ: 10 });
   let g = prog('grbl', man('pause', 'Check clamp'));
-  assert.match(g, /\(Check clamp\)\nM5\nM9\nG53 G0 Z0\nM0/); assert.doesNotMatch(g, /T1 M6|TOOL CHANGE/, 'no tool change for manual / same tool');
-  assert.match(prog('grbl', man('pause', '')), /\(Manual — manual\)\nM5\nM9\nG53 G0 Z0\nM0\n/);
+  assert.match(g, /\(Check clamp\)\nG53 G0 Z0\nM5\nM9\nM0\nG90 G94 G17 G21\nG54\n/); assert.doesNotMatch(g, /T1 M6|TOOL CHANGE/, 'no tool change for manual / same tool');
+  assert.match(prog('grbl', man('pause', '')), /\(Manual — manual\)\nG53 G0 Z0\nM5\nM9\nM0\n/);
   assert.match(prog('grbl', man('optional stop', '')), /^M1$/m);
   g = prog('grbl', man('message', 'Hello'));
   assert.match(g, /^\(Hello\)$/m); assert.doesNotMatch(g.split('Manual')[1], /M0|M1/);
@@ -215,9 +216,9 @@ const tapEntry = mode => ({ op: { name: 'Tap M6', type: 'tap', feeds: { rpm: 400
   assert.match(prog('fanuc', man('message', 'Hi')), /\(Hi\)/);
   // modal reset: the move after the manual block re-emits G / X Y Z F
   const after = prog('grbl', man('message', 'x')).split('(B — face)')[1];
-  assert.match(after, /^G1 X0 Y5 Z-1 F200$|^G0 X0 Y0 Z5$/m);
-  assert.match(after, /^G0 X0 Y0 Z5$/m); assert.match(after, /^G1 Y5 Z-1 F800$/m, 'F re-emitted');
-  assert.doesNotMatch(postProcess([cut('A', 1, 0), cut('B', 1, 0)], { post: 'grbl', units: 'mm', safeZ: 10 }).split('(B — face)')[1], /^G0 X0 Y0 Z5$/m, 'without manual the modal state carries over');
+  assert.match(after, /^G0 Z10\r?\nG0 X0 Y0\r?\nZ5$/m, 'up, across, then down');
+  assert.match(after, /^G1 Y5 Z-1 F800$/m, 'F re-emitted');
+  assert.doesNotMatch(postProcess([cut('A', 1, 0), cut('B', 1, 0)], { post: 'grbl', units: 'mm', safeZ: 10 }).split('(B — face)')[1], /^G0 X0 Y0 Z5$/m, 'never across and down in one move');
   // tool tracking ignores manual entries and null tools
   const tc = postProcess([cut('A', 1, 0), man('pause', ''), cut('B', 2, 0)], { post: 'linuxcnc', units: 'mm', safeZ: 10 });
   assert.equal((tc.match(/T2 M6/g) || []).length, 1);
@@ -282,27 +283,27 @@ console.log('tap / manual / setups tests passed');
     assert.ok(!ls.slice(0, s).some(l => /^G0 X|^G1|^X|^Y/.test(l)), `${post}: nothing moves in X/Y before the spindle is up to speed`);
     // pause then resume
     const m0 = ls.indexOf('M0');
-    assert.deepEqual(ls.slice(m0 - 3, m0), ['M5', 'M9', top], `${post}: Z up and spindle off before the pause`);
+    assert.deepEqual(ls.slice(m0 - 3, m0), [top, 'M5', 'M9'], `${post}: Z up and spindle off before the pause`);
     ({ s, block } = order(ls, m0));
     assert.deepEqual(block.slice(0, 4), [top, 'S10000 M3', wait, 'G0 X30 Y0'], `${post}: resume = Z up, spindle, wait, X/Y`);
     assert.equal(ls.filter(l => /^G4 P5(000)?$/.test(l)).length, 2, `${post}: one wait at start, one after the pause`);
   }
   // same speed, no pause: no extra wait or retract between operations; a new speed waits again
   let g = strip(postProcess([cut('A', 1, 10), cut('B', 1, 30)], { post: 'grbl', units: 'mm', safeZ: 15 }));
-  assert.equal(g.filter(l => l === 'G4 P5').length, 1); assert.equal(g.filter(l => l === 'G53 G0 Z0').length, 1);
+  assert.equal(g.filter(l => l === 'G4 P5').length, 1); assert.equal(g.filter(l => l === 'G53 G0 Z0').length, 2, 'only at the start and the end');
   g = strip(postProcess([cut('A', 1, 10), cut('B', 1, 30, 16000)], { post: 'grbl', units: 'mm', safeZ: 15 }));
   assert.equal(g.filter(l => l === 'G4 P5').length, 2, 'speed change waits');
   // a message is not a pause: no retract, no spindle restart
   g = strip(postProcess([cut('A', 1, 10), msg, cut('B', 1, 30)], { post: 'grbl', units: 'mm', safeZ: 15 }));
-  assert.equal(g.filter(l => /M3$/.test(l)).length, 1); assert.equal(g.filter(l => l === 'G53 G0 Z0').length, 1);
+  assert.equal(g.filter(l => /M3$/.test(l)).length, 1); assert.equal(g.filter(l => l === 'G53 G0 Z0').length, 2);
   // the wait can be set, or turned off
   assert.match(postProcess([cut('A', 1, 10)], { post: 'grbl', spindleDelay: 7 }), /^G4 P7$/m);
   assert.doesNotMatch(postProcess([cut('A', 1, 10)], { post: 'grbl', spindleDelay: 0 }), /^G4/m);
   // tool change by hand: Z up before the pause, and the spin-up wait after it
   g = strip(postProcess([cut('A', 1, 10), cut('B', 2, 30)], { post: 'grbl', units: 'mm', safeZ: 15 }));
   const m0 = g.indexOf('M0');
-  assert.equal(g[m0 - 1], 'G53 G0 Z0');
-  assert.deepEqual(g.slice(m0 + 1, m0 + 5), ['G53 G0 Z0', 'S10000 M3', 'G4 P5', 'G0 X30 Y0']);
+  assert.deepEqual(g.slice(m0 - 2, m0), ['G53 G0 Z0', 'M5'], 'Z up, then the spindle stops');
+  assert.deepEqual(g.slice(m0 + 1, m0 + 7), ['G90 G94 G17 G21', 'G54', 'G53 G0 Z0', 'S10000 M3', 'G4 P5', 'G0 X30 Y0']);
   // custom code may stop the spindle: restart with the wait afterwards
   const cc = { op: { name: 'CC', type: 'manual', params: { manualKind: 'custom code', manualText: 'M5' } }, tool: null, moves: new Float32Array(0) };
   g = strip(postProcess([cut('A', 1, 10), cc, cut('B', 1, 30)], { post: 'grbl', units: 'mm', safeZ: 15 }));

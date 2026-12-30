@@ -32,7 +32,7 @@ app.whenReady().then(async () => {
   { // the user's own tools: an 8 mm end mill, a spot drill, and one more end mill that is not picked for the job
     const tools = [{ id: 'T1', number: 1, type: 'flat', diameter: 8, flutes: 3, fluteLength: 22, stickout: 34, shankDiameter: 8, material: 'carbide', name: '8 mm flat' }, { id: 'SP', number: 7, type: 'spot', diameter: 4, angle: 60, flutes: 2, fluteLength: 8, stickout: 30, shankDiameter: 4, material: 'carbide', name: 'Spot 60' }, { id: 'T7', number: 2, type: 'flat', diameter: 6, flutes: 2, fluteLength: 18, shankDiameter: 6, material: 'carbide', name: '6 mm flat' }];
     await win.loadURL(`http://127.0.0.1:${port}/css/app.css`); // (the app saves its own on the way out)
-    await win.webContents.executeJavaScript(`localStorage.setItem('datum.global', JSON.stringify({ ...JSON.parse(localStorage.getItem('datum.global') || '{}'), tools: ${JSON.stringify(tools)} })); true`);
+    await win.webContents.executeJavaScript(`localStorage.setItem('datum.global', JSON.stringify({ ...JSON.parse(localStorage.getItem('datum.global') || '{}'), tools: ${JSON.stringify(tools)} })); localStorage.setItem('datum.cliPrompt.off', '1'); true`); // (no "set up your AI helper" card: where a tool is missing it covers the map)
     await win.loadURL(`http://127.0.0.1:${port}`); await until("document.querySelector('#reviewJob')?.onclick");
   }
   await run(`window.q = s => document.querySelector(s); window.click = s => q(s).click();

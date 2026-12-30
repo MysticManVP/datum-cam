@@ -4,17 +4,22 @@ import { StockCore, Timeline, checkpointBytes } from './stockcore.js';
 import { buildHeightmap, sample, NEG } from './field.js';
 import { leftoverReport, leftoverSpots } from './leftover.js';
 import { sweptBox } from '../checks.js';
+import { carryStart, cutMoves } from './carryover.js';
 import { holderGeom } from '../tools.js';
 
 const INTENDED_CUT = new Set(['chamfer2d', 'engrave', 'vcarve', 'trace', 'slot', 'project', 'thread', 'drill', 'spot', 'bore', 'circular']);
 
 export class SimJob {
   // job: { stock, entries: [{ op: { id, type, name }, tool, moves, feeds, seconds }], before: [{ tool, moves }], rapid, fixtures, spindle,
-  //        maxCells, memory (bytes for checkpoints, 0 = none), spots (true: also say where leftover stock is) }; tris: the part's triangles in setup coordinates
-  constructor(job, tris) {
+  //        maxCells, memory (bytes for checkpoints, 0 = none), spots (true: also say where leftover stock is),
+  //        carry: earlier setups' cuts (see carryover.js) }; tris: the part's triangles in setup coordinates
+  // start: the carried-over stock, when it was already worked out for the same job
+  constructor(job, tris, start) {
     this.job = job;
     this.tl = new Timeline(job.entries, job.rapid);
     const core = this.core = new StockCore(job.stock, job.maxCells);
+    this.start = start !== undefined ? start : job.carry?.length ? carryStart(core, job.carry, job.maxCells) : null;
+    if (this.start) core.start(this.start.top, this.start.floor);
     this.types = job.entries.map(e => INTENDED_CUT.has(e.op.type));
     this.intended = k => { const e = core.owner[k]; return e >= 0 && this.types[e]; };
     this.idx = 0; this.ei = -1; this.t = 0;
@@ -39,15 +44,7 @@ export class SimJob {
 
   // Cut the stock left by operations before the simulated ones.
   runBefore() {
-    const { core } = this;
-    for (const { tool, moves: m } of this.job.before || []) {
-      core.setTool(tool);
-      for (let i = 0, p = -1; i < m.length; i += 4) {
-        if (m[i] === 4) continue;
-        if (p >= 0 && m[i] !== 0) core.segment([m[p + 1], m[p + 2], m[p + 3]], [m[i + 1], m[i + 2], m[i + 3]]);
-        p = i;
-      }
-    }
+    cutMoves(this.core, this.job.before);
   }
 
   _tool(ei) { this.ei = ei; this.core.cur = ei; this.core.setTool(this.job.entries[ei].tool); }
@@ -154,7 +151,7 @@ export class SimJob {
   report() {
     const { core, partZ, tl, job } = this, { nx, ny, rx, ry, stock } = core, gouges = new Map();
     for (let k = 0; k < core.h.length; k++) {
-      const d = partZ[k] - core.h[k];
+      const d = partZ[k] - (core.floor ? Math.max(core.h[k], core.floor[k]) : core.h[k]); // nothing was below the floor to cut
       if (!(d > 0.08)) continue;
       const ei = core.owner[k];
       if (ei < 0 || this.types[ei]) continue; // chamfers, engraving, V-carving, threads cut into the part on purpose

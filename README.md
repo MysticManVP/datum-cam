@@ -182,6 +182,7 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 ### Setups and programs
 
 - **Multiple setups per project**, each with its own stock, zero, clamps, operations and work offset (G54–G59). **Add flipped setup** turns the part over for side 2 and adds alignment pins.
+- **Side 2 starts from what side 1 left:** the simulation of a later setup carries over the material already cut away.
 - **Post all setups** as one file per setup, or as a single file that pauses between them.
 - **Save each operation** as its own file, from the Post dialog. Names sort in the order to run them, such as `Bracket_02_Adaptive-Clearing_T1_6mm-flat.nc`, and a run-order sheet comes with them. Every file starts safely by itself: Z up, spindle on, spin-up wait.
 - **Operation templates:** save a set of operations and reuse it on a new part. Templates can be exported and imported.
@@ -194,6 +195,8 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 ### Shop floor
 
 - **Real stock thickness:** type the measured thickness and every operation updates.
+- **Tool length sensor:** set zero once with the first tool; every other tool is measured on the sensor. Works with grblHAL by itself or through ncSender's Manual Tool Changer plugin.
+- **Safe moves around every stop:** Z up before the spindle stops; after a pause Z up, spindle on, spin-up wait, over the part, then down. Between operations always up, across, then down.
 - **Zero-point wizard** that shows where to touch off and how to zero.
 - **Clamps and keep-out zones:** toolpaths hop over them and the simulation flags any hit.
 - **Tool holders:** stickout and holder size per tool, with a warning (and a one-click fix) when the holder would hit the part, stock or clamps.

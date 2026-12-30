@@ -289,7 +289,7 @@ function patternSpec(p, stock) {
     const fx = String(p.mirrorAxis || 'X').toUpperCase() !== 'Y';
     const m = fx ? (x, y) => [2 * cx - x, y] : (x, y) => [x, 2 * cy - y];
     if (p.mirrorKeepOriginal !== false) T.push({ f: (x, y) => [x, y], inv: (x, y) => [x, y], mirror: false, id: true });
-    T.push({ f: m, inv: m, mirror: true, id: false });
+    T.push({ f: m, inv: m, mirror: true, turn: fx ? -1 : 1, id: false });
   } else return null;
   return T;
 }
@@ -320,6 +320,14 @@ function patternGrid(cl, T, fixed) {
   return g;
 }
 
+// A round hole is never flipped in a mirrored copy: a flipped helix turns the other way, which cuts conventional instead
+// of climb and gives a thread of the other hand. Its path goes to the mirrored centre instead, turned half way round
+// for a left/right mirror (turn = -1) so the way in from outside a boss stays on the mirrored side.
+function moveHole(t, [hx, hy], x, y, turn = 1) {
+  const [cx, cy] = t.f(hx, hy);
+  return [cx + turn * (x - hx), cy + turn * (y - hy)];
+}
+
 function applyPattern(out, T, ctx) {
   const { stock, warn, safeZ, fixed } = ctx;
   let outside = false;
@@ -331,7 +339,7 @@ function applyPattern(out, T, ctx) {
       if (moves.length && moves[moves.length - 1].z < safeZ - 1e-9) { const l = moves[moves.length - 1]; moves.push({ t: 0, x: l.px ?? l.x, y: l.py ?? l.y, z: safeZ }); }
       for (const m of out.moves) {
         const n = { ...m };
-        if (m.t !== 4) { [n.x, n.y] = t.f(m.x, m.y); if (!t.id && m.t !== 0) chk(n.x, n.y); }
+        if (m.t !== 4) { [n.x, n.y] = t.mirror && m.hole ? moveHole(t, m.hole, m.x, m.y, t.turn) : t.f(m.x, m.y); if (!t.id && m.t !== 0) chk(n.x, n.y); }
         if (m.px !== undefined) [n.px, n.py] = t.f(m.px, m.py);
         moves.push(n);
       }
@@ -345,8 +353,9 @@ function applyPattern(out, T, ctx) {
       if (!p.pts || p.pts.length < 2) continue;
       if (t.id) { passes.push(p); continue; }
       // a mirror flips left/right, reversing the travel flips it back: climb / material / openSide hints stay valid
-      let pts = p.pts.map(q => { const [x, y] = t.f(q[0], q[1]); chk(x, y); return [x, y, q[2]]; });
-      if (t.mirror) pts.reverse();
+      const whole = t.mirror && p.hole; // rings of a round hole: moved as they are, so the entry helix still meets them
+      let pts = p.pts.map(q => { const [x, y] = whole ? moveHole(t, p.hole, q[0], q[1]) : t.f(q[0], q[1]); chk(x, y); return [x, y, q[2]]; });
+      if (t.mirror && !whole) pts.reverse();
       const n = { ...p, pts };
       if (p.helix) { const [cx, cy] = t.f(p.helix.cx, p.helix.cy); n.helix = { ...p.helix, cx, cy }; }
       passes.push(n);

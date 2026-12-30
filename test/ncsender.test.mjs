@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import express from 'express';
 import http from 'node:http';
+import { once } from 'node:events';
+import { createFake } from '../scripts/fake-ncsender.mjs';
+import { postProcess } from '../public/js/post.js';
 import { parseFirmware, mapToMachine, diffMachine, applyMachine } from '../public/js/ncsender.js';
-import { validateHost, validatePort } from '../server/ncsender.js';
+import { validateHost, validatePort, busyReason } from '../server/ncsender.js';
 import { startServer } from '../server/index.js';
 
 // parseFirmware shapes
@@ -25,7 +27,7 @@ assert.deepEqual(m.accel, { x: 500, y: 400, z: 200 });
 assert.equal(m.junction, 0.01); assert.deepEqual(m.envelopeMax, [330, 320, 150]);
 assert.equal(m.name, 'BlackBox X32');
 assert.equal(m.info.toolChange, 3); assert.equal(m.info.homing, 7); assert.equal(m.info.inchReports, 0);
-assert.match(m.info.toolChangeText, /current position/);
+assert.match(m.info.toolChangeText, /sensor at the G59\.3 position/);
 assert.equal(mapToMachine(fw, { ...cur, name: 'Mine' }).name, undefined);
 const sparse = mapToMachine(parseFirmware({ settings: { 112: 900 } }), cur);
 assert.deepEqual(Object.keys(sparse.limits), ['maxFeedZ', 'controller']); assert.equal(sparse.limits.controller, 'grbl');
@@ -54,42 +56,93 @@ await assert.rejects(validateHost('bad host!'));
 for (const h of ['192.168.1.20', '10.0.0.5', '172.16.5.5', '169.254.1.1', '127.0.0.1', 'localhost', '::1']) assert.equal(await validateHost(h), h);
 assert.equal(validatePort(undefined), 8090); assert.throws(() => validatePort(70000)); assert.throws(() => validatePort('abc'));
 
-// proxy round-trip
-function fakeNc(withLoadTemp) {
-  const app = express(); const seen = [];
-  app.use(express.json());
-  app.get('/api/cnc/status', (q, r) => r.json({ connected: true, status: 'Idle' }));
-  app.get('/api/firmware', (q, r) => { seen.push('fw:' + (q.query.refresh || '')); r.json({ board: 'BlackBox X32', protocol: 'grblHAL', settings: { 110: { value: '5000' } } }); });
-  app.get('/api/tools', (q, r) => r.json([{ id: 1 }]));
-  app.post('/api/gcode-files/load-temp', (q, r) => withLoadTemp ? (seen.push('temp:' + q.body.filename + ':' + q.body.content), r.json({ ok: true })) : r.status(404).end());
-  app.post('/api/gcode-files', express.raw({ type: '*/*', limit: '5mb' }), (q, r) => {
-    seen.push('multipart:' + /multipart\/form-data/.test(q.get('content-type')) + ':' + q.body.toString().includes('G0 X1'));
-    r.json({ ok: true });
-  });
-  return new Promise(res => { const s = http.createServer(app).listen(0, '127.0.0.1', () => res({ s, seen, port: s.address().port })); });
+// the proxy against a fake that answers like ncSender v2.0.271
+const fakes = [];
+async function fake(o) {
+  const app = createFake(o), s = http.createServer(app).listen(0, '127.0.0.1');
+  await once(s, 'listening'); fakes.push(s);
+  return { ...app.locals, at: app.locals, host: '127.0.0.1', port: s.address().port };
 }
-const f1 = await fakeNc(true), f2 = await fakeNc(false);
 const appPort = await startServer(0);
 const base = `http://127.0.0.1:${appPort}/api/ncsender`;
-const get = async p => (await fetch(base + p)).json();
-const post = async body => (await fetch(base + '/load', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
+const get = async (p, f) => (await fetch(`${base}${p}${p.includes('?') ? '&' : '?'}host=${f.host}&port=${f.port}`)).json();
+const post = async (f, content, filename = 't.nc') => (await fetch(base + '/load', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ host: f.host, port: f.port, content, filename }) })).json();
 
-const st = await get(`/status?host=127.0.0.1&port=${f1.port}`);
-assert.equal(st.ok, true); assert.equal(st.status.status, 'Idle');
-const fwr = await get(`/firmware?host=127.0.0.1&port=${f1.port}&refresh=1`);
-assert.equal(fwr.ok, true); assert.equal(parseFirmware(fwr.firmware).settings[110], 5000);
-assert.ok(f1.seen.includes('fw:true'));
-assert.equal((await get(`/tools?host=127.0.0.1&port=${f1.port}`)).tools[0].id, 1);
-assert.deepEqual(await post({ host: '127.0.0.1', port: f1.port, content: 'G0 X1\n', filename: 't.nc' }), { ok: true });
-assert.ok(f1.seen.includes('temp:t.nc:G0 X1\n'));
-assert.deepEqual(await post({ host: '127.0.0.1', port: f2.port, content: 'G0 X1\n', filename: 't.nc' }), { ok: true });
-assert.ok(f2.seen.includes('multipart:true:true'));
+// success
+const ok = await fake();
+assert.deepEqual((await get('/status', ok)).status, { isConnected: true, connected: true, status: 'Idle', senderStatus: 'idle', job: null, tool: 1 });
+const fwr = await get('/firmware?refresh=1', ok);
+assert.ok(ok.seen.includes('GET /api/firmware?refresh=true'));
+const real = parseFirmware(fwr.firmware), rm = mapToMachine(real, {});
+assert.equal(real.version, '1.1f.20250407:'); assert.equal(real.board, 'BlackBox X32'); assert.equal(real.protocol, 'grblhal');
+assert.equal(real.settings[341], 0); assert.equal(real.settings[22], 7); assert.equal(rm.info.pulloff, 1); assert.equal(rm.limits.controller, 'grblHAL');
+assert.deepEqual(rm.envelopeMax, [330, 330, 150]);
+assert.deepEqual((await get('/tools', ok)).tools.map(t => t.number), [1, 7], 'T numbers, not database ids or slots');
+assert.deepEqual(await post(ok, 'G0 X1\n', 'a/..\\b\u0001?.nc'), { ok: true });
+assert.deepEqual(ok.at.loads, [{ filename: 'a___b__.nc', content: 'G0 X1\n' }]);
+assert.ok(!ok.seen.some(x => /job|send-command|start/.test(x)), 'nothing that could start the program');
+assert.equal((await post(ok, '')).ok, false);
+
+// big program
+const big = 'G1 X10.000 Y10.000 F1000\n'.repeat(1_300_000); // about 30 MB
+assert.deepEqual(await post(ok, big), { ok: true }); assert.equal(ok.at.loads.at(-1).content.length, big.length);
+
+// not connected, and settings never read
+const off = await fake({ connected: false });
+const offSt = (await get('/status', off)).status;
+assert.equal(offSt.connected, false); assert.equal(offSt.status, 'disconnected');
+assert.equal((await get('/firmware', off)).firmware.protocol, undefined);
+const offLoad = await post(off, 'G0 X1\n');
+assert.equal(offLoad.ok, true); assert.match(offLoad.warning, /not connected/);
+const never = await get('/firmware', await fake({ connected: false, settingsRead: false }));
+assert.equal(never.ok, false); assert.match(never.error, /not read your machine/);
+assert.deepEqual(parseFirmware({ version: null, firmwareVersion: null, groups: {}, settings: {} }).settings, {});
+
+// busy: nothing is loaded and the controller is not asked for its settings
+for (const o of [{ job: 'running' }, { job: 'paused' }, { machine: 'Hold' }, { machine: 'Run' }, { job: 'running', connected: false }]) {
+  const f = await fake(o), r = await post(f, 'G0 X1\n');
+  assert.equal(r.ok, false, JSON.stringify(o)); assert.match(r.error, /^Not sent/); assert.equal(f.at.loads.length, 0);
+  await get('/firmware?refresh=1', f);
+  assert.ok(f.seen.includes('GET /api/firmware'), 'no refresh while busy');
+}
+assert.equal(busyReason({ jobLoaded: { status: 'completed' }, machineState: { connected: true, status: 'Idle' }, senderStatus: 'idle' }), '');
+
+// error replies
+const failing = async (p, reply) => post(await fake({ fail: { [p]: reply } }), 'G0 X1\n');
+assert.match((await failing('/api/gcode-files/load-temp', [500])).error, /refused the program \(error 500\)$/);
+assert.match((await failing('/api/gcode-files/load-temp', [400, 'Content and filename are required'])).error, /error 400\): Content and filename/);
+assert.match((await failing('/api/gcode-files/load-temp', [413])).error, /too big/);
+const unsure = await fake({ fail: { '/api/server-state': [500, { error: 'boom' }] } });
+const ur = await post(unsure, 'G0 X1\n');
+assert.equal(ur.ok, false); assert.match(ur.error, /boom/); assert.equal(unsure.at.loads.length, 0, 'not loaded when it cannot be told whether a job is running');
+
+// older ncSender: no load-temp, server state or active tool list
+const old = await fake({ old: true });
+assert.deepEqual(await post(old, 'G0 X1\n'), { ok: true });
+assert.deepEqual(old.at.loads, [{ filename: 't.nc', content: 'G0 X1\n', multipart: true }]);
+assert.equal((await get('/tools', old)).tools.length, 2);
+
+// tool length sensor programs, as our post writes them
+const tool = { number: 1, name: 'flat (6)', type: 'flat', diameter: 6 };
+const job = [{ op: { name: 'p', type: 'profile', feeds: { rpm: 10000, feed: 500, plunge: 100 } }, tool, moves: new Float32Array([0, 0, 0, 5, 2, 0, 0, -1, 1, 10, 0, -1]) }];
+const code = (by, sensorStart) => postProcess(job, { post: 'grblHAL', units: 'mm', toolChange: 'sensor', sensor: { by, check: true }, sensorStart, safeZ: 10, homed: true });
+for (const start of ['zero', 'keep']) { // grblHAL measuring by itself can't go through ncSender
+  const f = await fake(), r = await post(f, code('grblhal', start));
+  assert.equal(r.ok, false, start); assert.match(r.error, /Sensor is measured by/); assert.equal(f.at.loads.length, 0);
+}
+const byPlugin = code('ncsender');
+assert.deepEqual(await post(ok, byPlugin), { ok: true });
+const bare = await fake({ plugins: ['com.example.dustboot'] });
+assert.match((await post(bare, byPlugin)).error, /Manual Tool Changer plugin/); assert.equal(bare.at.loads.length, 0);
+assert.match((await post(await fake({ tool: 0 }), byPlugin)).warning, /BEFORE you set Z zero/);
+assert.deepEqual(await post(await fake({ tool: 0, toolLengthSet: true }), byPlugin), { ok: true });
+
 const bad = await fetch(`${base}/status?host=8.8.8.8`);
 assert.equal(bad.status, 400); assert.equal((await bad.json()).ok, false);
-const down = await get('/status?host=127.0.0.1&port=1');
+const down = await get('/status', { host: '127.0.0.1', port: 1 });
 assert.equal(down.ok, false); assert.match(down.error, /isn't answering at 127\.0\.0\.1:1/);
 
-for (const s of [f1.s, f2.s]) { s.closeAllConnections(); await new Promise(r => s.close(r)); }
+for (const s of fakes) { s.closeAllConnections(); await new Promise(r => s.close(r)); }
 console.log('ncsender tests passed');
 // The app server handle isn't exposed by startServer(), so exit explicitly, but only after
 // pending socket closes have finished (avoids a libuv assert on Windows).

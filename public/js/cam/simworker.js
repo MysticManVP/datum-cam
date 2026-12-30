@@ -11,6 +11,7 @@ import { extractSimEdges } from '../display/simedges.js';
 
 let tris = null, job = null, id = 0, runs = 0;
 let seq = 0, sent = null;                  // sent[chunk]: number of the last patch that had it
+const starts = new Map();                  // carried-over stock by job.carryKey, so an unchanged job does not redo it
 let compare = false, wasDone = true, edgesAt = -1e9, edgesCost = 0, edgesStale = true;
 
 const pause = (() => { const c = new MessageChannel(); let go; c.port1.onmessage = () => go(); return () => new Promise(r => { go = r; c.port2.postMessage(0); }); })();
@@ -51,7 +52,8 @@ async function run(m) {
   const mine = ++runs, stale = () => mine !== runs;
   job = null; id = m.id;
   await pause(); if (stale()) return;
-  const j = new SimJob(m.job, tris);
+  const key = m.job.carryKey, j = new SimJob(m.job, tris, key ? starts.get(key) : undefined);
+  if (key) { starts.delete(key); starts.set(key, j.start); if (starts.size > 2) starts.delete(starts.keys().next().value); } // the view and the plan check
   j.runBefore();
   let told = 0;
   while (!j.run(30)) {

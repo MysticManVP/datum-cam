@@ -31,6 +31,8 @@ import { icon } from './icons.js';
 import * as store from './store.js';
 import * as nc from './ncsender.js';
 import { smartOrder, findThinWalls, toolChanges, wantsSpotLast } from './order.js';
+import { restartEntries } from './restart.js';
+import { between, carryKey } from './cam/carryover.js';
 import { initUpdater } from './updater.js';
 import { buildMachine, normalizeSpec, specFromNumbers, envelopeOf, gantryClearanceIssue } from './machinemodel.js';
 import { buildCadRig, machineNumbers, setTravel, spindleShape, validCadConfig } from './machinecad.js';
@@ -56,7 +58,7 @@ const state = {
   provider: 'claude',
   machine: { name: 'Generic CNC router', units: 'mm', upAxis: 'Z', envelope: { min: [0, 0, 0], max: [800, 800, 100] }, tableZ: 0, placement: [50, 50], showModel: true, limits: { ...DEFAULT_LIMITS }, ai: null, modelName: null, simpleModel: null, modelSource: 'simple',
     coolant: 'off', tabs: { width: 6, height: 2 }, rigidity: 'hobby', accel: { x: 500, y: 500, z: 200 }, junction: 0.01, timeFactor: 1 },
-  settings: { smartOrder: true, trimAir: true, safeMode: false, autoFix: true, deburr: false, fixtureClearance: 3, toolChange: 'pause', probe: { x: 0, y: 0, plate: 15, feed: 100, depth: 30 }, ncsender: { enabled: false, host: 'localhost', port: 8090 } },
+  settings: { smartOrder: true, trimAir: true, safeMode: false, autoFix: true, deburr: false, fixtureClearance: 3, toolChange: 'pause', probe: { x: 0, y: 0, plate: 15, feed: 100, depth: 30 }, sensor: { by: 'grblhal', check: true }, homed: true, topGap: 3, controller: {}, ncsender: { enabled: false, host: 'localhost', port: 8090 } },
   cutLog: {},
   learn: learn.freshLearn(),
   fixtures: [],
@@ -249,7 +251,8 @@ function persist() {
     localStorage.setItem(key, data);
     recordEdit(projects.active, data);
   }
-  localStorage.setItem('datum.projects', JSON.stringify(projects));
+  // (an empty list means the saved one is still being read at startup: saving it now would lose every project)
+  if (projects.list.length) localStorage.setItem('datum.projects', JSON.stringify(projects));
 }
 let panelT = null, projectPanel = null;
 let persistT = null; const persistSoon = () => { clearTimeout(persistT); persistT = setTimeout(persist, 400); };
@@ -261,7 +264,7 @@ async function restore() {
     if (g && Array.isArray(g.tools)) { g.tools = cleanTools(g.tools, Object.keys(TOOL_TYPES), () => 'T' + uid()); if (!g.tools.length) delete g.tools; }
     if (g?.learn) g.learn = learn.cleanLearn(g.learn);
     if (g) for (const k of GLOBAL_KEYS) if (g[k] !== undefined) state[k] = k === 'machine' ? { ...state.machine, ...g[k], limits: { ...DEFAULT_LIMITS, ...g[k].limits }, accel: { ...state.machine.accel, ...(g[k].accel || {}) }, ...cleanMachinePrefs(g[k]) }
-      : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
+      : (k === 'models' || k === 'settings') ? { ...state[k], ...g[k], ...(k === 'settings' ? { probe: { ...state.settings.probe, ...(g[k].probe || {}) }, sensor: { ...state.settings.sensor, ...(g[k].sensor || {}) }, ncsender: { ...state.settings.ncsender, ...(g[k].ncsender || {}) } } : {}) } : g[k];
     if (state.machine.cad) machineCad = await store.get('machineCad') || null;
     const mf = useCadModel() ? null : await store.get('machineFile');
     if (mf) await loadMachineFile(new File([mf.blob], mf.name), { keepSettings: true, silent: true });
@@ -1695,12 +1698,38 @@ const loadGraph = new LoadGraph({ strip: $('#simLoad'), host: $('#simbar').paren
 const simUsable = o => o.status === 'ok' && o.moves?.length && o.visible !== false;
 const simPaths = { result: false, play: true }; // toolpath lines hide the finished surface, so results start without them
 
+// What the setups before this one left of the block, and what to tell the user about it.
+function carried() {
+  const setups = [], names = [], missing = [], odd = [], b = state.part?.bounds;
+  const at = state.setups.findIndex(s => s.id === state.activeSetup);
+  for (const su of b && at > 0 ? state.setups.slice(0, at) : []) {
+    const cuts = (su.liveOps || su.ops || []).filter(o => o.visible !== false && !toolless(o)), done = cuts.filter(o => simUsable(o) && toolById(o.toolId));
+    if (!cuts.length) continue;
+    const rel = between(su.rotation || [0, 0, 0], state.part.rotation, [b.xmax - b.xmin, b.ymax - b.ymin, b.zmax - b.zmin]);
+    if (!rel) { odd.push(su.name); continue; }
+    if (done.length < cuts.length) missing.push(su.name);
+    if (!done.length) continue;
+    const [xmax, ymax, zmax] = rel.partSize, stock = stockAround({ xmin: 0, ymin: 0, zmin: 0, xmax, ymax, zmax }, { ...DEFAULT_STOCK(), ...(su.stock || {}) });
+    names.push(su.name);
+    setups.push({ stock, M: rel.M, t: rel.t, ops: done.map(o => ({ tool: toolById(o.toolId), moves: o.moves })) });
+  }
+  const notes = [];
+  if (names.length) notes.push(`Starting from what ${names.join(', ')} left`);
+  if (missing.length) notes.push(`${missing.join(', ')}: some operations have no toolpath, so some material may still be shown`);
+  if (odd.length) notes.push(`${odd.join(', ')} can’t be carried over (not a quarter turn from this side), so that material is still shown`);
+  return { setups, key: carryKey(setups), note: notes.join('. ') };
+}
+// revision() of this setup's job, plus what it starts from
+const jobStamp = ops => revision(state, ops) + carried().key;
+
 function simJob(list, extra = {}) {
   const entry = o => ({ op: { id: o.id, type: o.type, name: o.name }, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds });
-  return { stock: stockBox(), entries: list.map(entry), rapid: state.machine.limits.rapid, fixtures: fixtureBoxes(), spindle: spindleOf(), ...extra };
+  const job = { stock: stockBox(), entries: list.map(entry), rapid: state.machine.limits.rapid, fixtures: fixtureBoxes(), spindle: spindleOf(), ...extra }, c = carried();
+  if (c.setups.length) Object.assign(job, { carry: c.setups, carryKey: JSON.stringify([job.stock, job.maxCells, c.key]) });
+  return job;
 }
 const simList = only => (only ? only.map(opById).filter(Boolean) : state.ops).filter(simUsable);
-const simKey = only => JSON.stringify([only, revision(state, visibleOps())]);
+const simKey = only => JSON.stringify([only, jobStamp(visibleOps())]);
 
 const startSim = only => openSim(only, 'play');
 const showResult = only => openSim(only, 'result');
@@ -1722,7 +1751,7 @@ async function openSim(only, mode) {
   // the previous stock stays on screen until the new one is ready
   const mine = sim = {
     key, only: ids, entries: job.entries, stock: job.stock, mode, ready: false, view: sim?.view || null, raf: sim?.raf || 0,
-    stamp: ids ? null : revision(state, visibleOps()), names: list.map(o => o.name).join(', '), before: before.length,
+    stamp: ids ? null : jobStamp(visibleOps()), carried: carried().note, names: list.map(o => o.name).join(', '), before: before.length,
     total: 0, playing: false, compare: true, queue: [], shown: { t: 0, seq: 0 }, ei: -1, n: 0,
   };
   $('#simbar').classList.add('on'); simBusy(0);
@@ -1763,7 +1792,8 @@ function simReady(p) {
   viewer.setSimMesh(sim.view.group); old?.dispose();
   simBar('', false); simFindings();
   loadGraph.set(loadSeries(sim.entries, new Timeline(sim.entries, state.machine.limits.rapid), e => { const o = opById(e.op.id); return o?.moves === e.moves ? o.trace : null; }));
-  if (sim.before) toast(`Starting from the stock left by ${sim.before} earlier operation(s)`);
+  const from = [sim.carried, sim.before ? `Starting from the stock left by ${sim.before} earlier operation(s)` : ''].filter(Boolean).join('. ');
+  if (from) toast(from);
   cancelAnimationFrame(sim.raf);
   let last = performance.now();
   const tick = now => { if (!sim) return; const dt = Math.min(0.1, Math.max(0, now - last) / 1000); last = now; if (sim.playing) simStep(dt); if (sim) sim.raf = requestAnimationFrame(tick); };
@@ -1902,7 +1932,7 @@ function simMove(p) {
 }
 // Keep a whole-job result for Job review, if the job is still the one that was simulated.
 function saveReport(stamp, r) {
-  if (!stamp || stamp !== revision(state, visibleOps())) return;
+  if (!stamp || stamp !== jobStamp(visibleOps())) return;
   reports.set(state.activeSetup, {
     stamp, timing: r.timing, gouges: r.gouges.size, fixtures: r.clamps.length, holders: r.holder.length, shanks: r.shank.length,
     wall: r.leftover.walls.maxMm, floor: r.leftover.floors.maxMm, resolution: r.resolution,
@@ -2547,6 +2577,7 @@ async function runAI(panel, { kind, prompt, images = [], label }) {
 // How tool changes work on the selected controller (shown in plan results and post dialog).
 function toolChangeInfo(post = state.post.post) {
   const P = POSTS[post] || POSTS.grbl;
+  if (state.settings.toolChange === 'sensor') return 'You set X, Y and Z zero once, with the first tool of the program. Every tool is then measured on the tool length sensor, so you never set zero again for the others.';
   if (post === 'grblHAL') return 'grblHAL: the program sends "T# M6". Your controller handles it based on its tool-change setting ($341): it stops the spindle, moves to a safe spot and waits for you to swap the tool, and (with a tool setter / touch plate) re-measures the tool length automatically before continuing.';
   if (P.toolChange === 'pause') return `${P.name.split(' (')[0]}: this controller has no automatic tool changer, so the program stops the spindle and pauses (M0) at each tool change with a message saying which tool to load. Swap the tool, re-zero Z (touch plate/probe), then press Resume / Cycle Start.`;
   return `${P.name}: the program sends "T# M6" at each tool change. With an automatic tool changer it swaps the tool itself; otherwise the controller pauses for a manual swap. Tool length offsets come from the controller's tool table.`;
@@ -2974,7 +3005,7 @@ async function checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cac
     });
   } finally { planInProgress = false; }
   if (gone) return { gone };
-  if (out.best) saveReport(revision(state, visibleOps()), out.best.report);
+  if (out.best) saveReport(jobStamp(visibleOps()), out.best.report);
   renderTree(); renderProps(); updateTotals(); persist();
   return out;
 }
@@ -3464,6 +3495,12 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
 }
 
 // ------------------------------------------------------------------ post processor
+// What every program of the open setup is written with, the restart file included.
+function programOptions() {
+  const st = state.settings;
+  return { ...state.post, arcs: state.post.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: programSafeZ(), workOffset: activeSetup()?.workOffset || 'G54',
+    toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange, probe: st.probe, sensor: st.sensor, homed: st.homed !== false, topGap: Number(st.topGap) || 0 };
+}
 function openPostDialog() {
   syncCoolant();
   learnFromEdits(); // these are the settings you are going to cut with
@@ -3481,10 +3518,10 @@ function openPostDialog() {
         <label>Program name</label><input id="pName" value="${esc(p.programName)}" />
         <label>Program number</label><input id="pNum" value="${esc(p.programNumber)}" />
         <label>Spindle spin-up dwell (s)</label><input id="pDelay" value="${esc(p.spindleDelay ?? 5)}" />
-        <label>Tool changes</label><select id="pTc">${tcOpt('pause', 'Pause, I re-zero Z')}${tcOpt('probe', 'Pause + touch-plate probe')}${tcOpt('split', 'One file per tool')}${tcOpt('m6', 'M6 (controller handles it)')}</select>
+        <label>Tool changes</label><select id="pTc">${tcOpt('pause', 'Pause, I re-zero Z')}${tcOpt('probe', 'Pause + touch-plate probe')}${tcOpt('split', 'One file per tool')}${tcOpt('m6', 'M6 (controller handles it)')}${tcOpt('sensor', 'Tool length sensor: zero once')}</select>
       </div>
       <label class="chk" style="padding:6px 0 0"><input type="checkbox" id="pArcs" ${p.arcs !== false ? 'checked' : ''} /> Use arcs (G2/G3) — smoother motion, smaller files</label>
-      <p class="muted-p" style="margin-top:6px">Touch-plate position and thickness are in Settings → G-code &amp; tool changes.</p>
+      <p class="muted-p" style="margin-top:6px">Touch plate and tool length sensor are set up in Settings → G-code &amp; tool changes. <a href="#" id="pGuide">Sensor guide</a> · <a href="#" id="pPauseGuide">Pause, stop and restart</a></p>
       <div id="pOpsBox"><h5>OPERATIONS</h5>${ready.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${esc(o.id)}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${toolless(o) ? 'program step' : esc(toolLabel(toolById(o.toolId)))}${o.status !== 'ok' ? ', will be generated' : ''})</span></label>`).join('')}</div>
       <h5>CHECK BEFORE SAVING</h5><div id="pCheck" class="box"><span class="muted-p">Runs when you preview or save.</span></div>
       </div><div><h5>PREVIEW</h5><pre class="code" id="pPrev">Click "Preview" to post…</pre></div></div>`,
@@ -3504,7 +3541,7 @@ function openPostDialog() {
     for (const o of ops) if (o.status !== 'ok' && (toolless(o) || toolById(o.toolId))) await generateOp(o);
     return completeEntries(ops);
   };
-  const opts = () => ({ ...p, arcs: p.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: programSafeZ(), workOffset: activeSetup()?.workOffset || 'G54', toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange, probe: st.probe });
+  const opts = programOptions;
   const allMode = () => dlg.querySelector('#pScope')?.value === 'all';
   const syncScope = () => { const a = allMode(); dlg.querySelector('#pOpsBox').classList.toggle('hidden', a); dlg.querySelector('#pOut')?.classList.toggle('hidden', !a); dlg.querySelector('#pOutL')?.classList.toggle('hidden', !a); };
   dlg.querySelector('#pScope')?.addEventListener('change', syncScope);
@@ -3514,6 +3551,8 @@ function openPostDialog() {
     return issues;
   };
   dlg.querySelector('#pCancel').onclick = closeModal;
+  dlg.querySelector('#pGuide').onclick = e => { e.preventDefault(); read(); openSensorGuide(openPostDialog); };
+  dlg.querySelector('#pPauseGuide').onclick = e => { e.preventDefault(); read(); openPauseGuide(openPostDialog); };
   dlg.querySelector('#pList').onclick = async () => { try { showToolChecklist(await entriesFor()); } catch (e) { postError(e); } };
   const postError = e => {
     console.warn(e);
@@ -3599,10 +3638,11 @@ function openPostDialog() {
     const job = p.programName && p.programName !== 'part' ? p.programName : activeProject()?.name || 'program', base = opts();
     const files = operationFiles(setups, { job, ext: ext(), units: p.units });
     if (!files.length) return toast('Nothing to save', 'warn');
-    files.forEach((f, i) => { f.code = postProcess(f.group.list, { ...base, wcs: f.setup.wcs, safeZ: f.setup.safeZ, workOffset: f.setup.workOffset, programName: f.title, programNumber: (Number(p.programNumber) || 1001) + i }); });
+    // with a tool length sensor only the first file of a setup sets the reference; the others keep it
+    files.forEach((f, i) => { f.code = postProcess(f.group.list, { ...base, sensorStart: i && files[i - 1].setup === f.setup ? 'keep' : 'zero', wcs: f.setup.wcs, safeZ: f.setup.safeZ, workOffset: f.setup.workOffset, programName: f.title, programNumber: (Number(p.programNumber) || 1001) + i }); });
     const bad = showChecks(files).filter(i => i[0] === 'bad');
     if (bad.length && !(await confirmDialog('The G-code check found problems', bad.map(i => '• ' + i[1]).join('\n') + '\n\nSave anyway?', 'Save anyway'))) return;
-    const note = st.toolChange === 'm6' ? '' : ', then re-zero Z only (leave X and Y alone)';
+    const note = st.toolChange === 'sensor' ? ' when the machine asks. It is measured on the sensor: do not set zero again, and do not home or reset between these files' : st.toolChange === 'm6' ? '' : ', then re-zero Z only (leave X and Y alone)';
     const sheet = { name: `${slug(job, 40) || 'program'}_00_run-order.txt`, code: runSheet(files, { job, fmtTime, note }) };
     const where = await saveFileSet([sheet, ...files], job);
     if (where) toast(`Saved ${files.length} operation${files.length > 1 ? 's' : ''} and a run-order sheet in ${where}`, 'ok');
@@ -3615,14 +3655,39 @@ function openPostDialog() {
   };
 }
 
+// ------------------------------------------------------------------ guides: tool length sensor, pause and stop
+function showGuide(title, iconName, body, back) {
+  const dlg = modal({ title, iconName, body, foot: '<button class="primary" id="gdOk">Back</button>' });
+  dlg.querySelector('#gdOk').onclick = back; dlg.querySelector('#mClose').onclick = back;
+}
+function openSensorGuide(back) {
+  const nc = state.settings.sensor.by === 'ncsender';
+  showGuide('Tool length sensor', 'tools', `<h5>EVERY JOB</h5>
+    <ol class="steps"><li>Home the machine.</li><li>Load the <b>first tool of the program</b>${nc ? ', <b>set it as the current tool in ncSender</b>, and only then' : ' and'} set X, Y and Z zero with it.</li><li>Start the program, with a hand on the stop button. It comes down slowly once and stops above the part, so you can check the height. Press start to go on.</li><li>At each tool change the machine lifts and waits. Swap the bit and press start. It is measured, and you never set zero again.</li></ol>
+    <h5>SET UP ONCE: ${nc ? 'NCSENDER' : 'GRBLHAL'}</h5>
+    ${nc ? `<ol class="steps"><li>In ncSender, install the <b>Manual Tool Changer</b> plugin.</li><li>Jog over the middle of the sensor and use <b>Grab</b> for the Tool Setter position, then pick a spot for swapping tools.</li><li>Measure one tool with its tool length button while you watch, with a hand on the stop button.</li></ol><p class="muted-p"><b>The order matters.</b> If ncSender shows no tool when you set Z zero, it does not keep that zero, and the tool goes far too deep. If you swap a bit by hand, measure it again before you set zero.</p>`
+    : `<ol class="steps"><li>The sensor has to be fixed to the machine and wired to the probe (or tool setter) input. Press it by hand and check that your sender shows it.</li><li>In your sender’s settings, set <code>$341=3</code> (measure by itself), <code>$346=0</code> (don’t go back down after a change) and <code>$342</code> to how far it may search, for example 60 mm.</li><li>Home, load your <b>longest</b> bit, jog over the middle of the sensor and stop about 5 mm above it. Then send <code>G49</code> and after it <code>G10 L20 P9 X0 Y0 Z0</code>. That saves the spot (G59.3).</li><li><code>$342</code> must be more than the length difference between your longest and shortest bit, plus 10 mm.</li></ol><p class="muted-p"><b>$346=0 matters.</b> With it on, a longer bit can be sent back too high or too low after a change.</p>`}
+    <h5>BEFORE YOU TRUST IT</h5><p class="muted-p">Run a two-tool program in the air first: set Z zero well above the stock and keep a hand on the stop button. Check that both tools reach the same height.</p>`, back);
+}
+function openPauseGuide(back) {
+  showGuide('Pause, stop and restart', 'simulate', `<h5>PAUSES IN THE PROGRAM</h5><p class="muted-p">Z goes all the way up, then the spindle stops. When you press start: Z up, spindle on, spin-up wait, over the part, then down.</p>
+    <h5>THE PAUSE BUTTON</h5><p class="muted-p">This is your controller, not the program. It stops where it is, <b>with the spindle still turning in the cut</b>, and carries on from the same spot. Good for a short look. Don’t reach in, and don’t jog.</p>
+    <p class="muted-p">grblHAL can also <b>park</b>: Z lifts, the spindle stops, and on resume it spins up and waits before going back into the cut. It is started by the safety door input or a “door” button in your sender, not by the normal pause. The machine has to be homed.</p>
+    <table class="grid"><tr><th>Setting</th><th>Set it to</th></tr><tr><td><code>$41</code></td><td>Parking on</td></tr><tr><td><code>$42</code></td><td>Z axis</td></tr><tr><td><code>$56</code></td><td>How far it pulls out slowly first, for example 5 mm</td></tr><tr><td><code>$58</code></td><td>Height to park at, for example -5 (just below the top)</td></tr><tr><td><code>$392</code></td><td>Spin-up wait after parking, at least ${esc(state.post.spindleDelay ?? 5)} s</td></tr><tr><td><code>$394</code></td><td>Spin-up wait whenever the spindle starts again, at least ${esc(state.post.spindleDelay ?? 5)} s</td></tr></table>
+    <p class="muted-p" style="margin-top:8px">Not every board has all of these. Try it in the air first.</p>
+    <h5>STOP</h5><p class="muted-p">Stop ends the program. Don’t just press start again halfway:</p>
+    <ol class="steps"><li>Jog Z up, then home the machine.</li><li>To start over, load the first tool and set Z zero with it again. grblHAL remembers the length of the last tool after a stop, so an old zero can be wrong.</li><li>To carry on, simulate the job, drag to just before the place it stopped, and click <b>Resume from here</b>.</li></ol>`, back);
+}
+
 // Printable list of every tool change, in order, with what to do at each one.
 function showToolChecklist(entries) {
   const groups = [];
   for (const e of entries.filter(x => x.tool)) { const g = groups[groups.length - 1]; if (g && g.tool.number === e.tool.number) g.list.push(e); else groups.push({ tool: e.tool, list: [e] }); }
   const mode = state.settings.toolChange;
   const step = (g, i) => i === 0
-    ? 'Load this bit, zero X, Y and Z (see the zero-point wizard), start the program.'
+    ? mode === 'sensor' ? (state.settings.sensor.by === 'ncsender' ? 'Home the machine, load this bit, set it as the current tool in ncSender, and only then ' : 'Home the machine, load this bit, ') + 'set X, Y and Z zero with it, start the program. It is then measured on the sensor.' : 'Load this bit, zero X, Y and Z (see the zero-point wizard), start the program.'
     : mode === 'probe' ? 'The machine stops and moves to the touch plate spot. Swap the bit, put the plate under it, press Resume — it measures Z — remove the plate, press Resume.'
+      : mode === 'sensor' ? 'The machine lifts and waits. Swap the bit and press start: it is measured on the sensor. Don’t set zero again.'
       : mode === 'split' ? `Open file ${String(i + 1).padStart(2, '0')}. Swap the bit, re-zero Z only (don’t touch X/Y), start the file.`
         : mode === 'm6' ? 'The controller stops for the tool change (or swaps automatically if you have a tool changer).'
           : 'The program pauses. Swap the bit, re-zero Z only (don’t touch X/Y), press Resume.';
@@ -3919,7 +3984,8 @@ $('#ncPill').onclick = () => openSettings('ncSender');
 // Send one finished program to ncSender (loads it only; never starts it).
 async function ncSendFile(f) {
   const r = await ncCall('load', { body: { content: f.code, filename: f.name } });
-  if (r.ok) toast('Loaded in ncSender — not started. Check it there and press Start when ready.', 'ok');
+  if (r.ok && r.warning) await confirmDialog('Loaded in ncSender, but read this first', r.warning, 'I understand');
+  else if (r.ok) toast('Loaded in ncSender — not started. Check it there and press Start when ready.', 'ok');
   else toast('Could not send to ncSender: ' + (r.error || 'unknown problem'), 'err');
   return !!r.ok;
 }
@@ -3956,8 +4022,13 @@ async function ncGetMachineSettings(back) {
     fw.board ? `Controller board: ${fw.board}${fw.version ? ' (' + fw.version + ')' : ''}` : '',
     info.homing != null ? `Homing is ${info.homing ? 'on' : 'off'} on the machine.` : '',
     info.inchReports != null ? `The machine reports positions in ${info.inchReports ? 'inches' : 'millimetres'}.` : '',
-    info.toolChange?.description ? `Tool changes: ${info.toolChange.description}` : '',
+    info.toolChangeText ? `Tool changes ($341=${info.toolChange}): ${info.toolChangeText}` : '',
   ].filter(Boolean);
+  // kept for the G-code check; the gap at the top of Z has to clear the limit switch
+  state.settings.controller = { toolChange: info.toolChange, homing: info.homing };
+  if (info.pulloff >= 0) state.settings.topGap = Math.max(Number(state.settings.topGap) || 0, info.pulloff + 1);
+  if (info.homing != null) state.settings.homed = !!(info.homing & 1);
+  persistSoon();
   const dlg = modal({
     title: 'Settings from your machine', iconName: 'machine',
     body: `${lines.map(l => `<p class="muted-p" style="margin:2px 0">${esc(l)}</p>`).join('')}
@@ -4083,9 +4154,15 @@ function openSettings(section) {
         <label>Post processor</label><select data-p="post">${Object.entries(POSTS).map(([k, v]) => opt(k, p.post, v.name)).join('')}</select>
         <label>Units</label><select data-p="units">${opt('mm', p.units)}${opt('inch', p.units)}</select>
         <label>Spindle spin-up wait</label><div class="unit"><input data-p="spindleDelay" value="${esc(p.spindleDelay ?? 5)}" /><span>s</span></div>
+        <label>My machine homes<small>It has limit switches and you home it</small></label><input type="checkbox" data-s="homed" ${s.homed !== false ? 'checked' : ''} />
+        <label>Gap at the top of Z<small>“All the way up” stops this far below the top, off the limit switch</small></label><div class="unit"><input data-s="topGap" value="${esc(s.topGap ?? 3)}" /><span>mm</span></div>
       </div>
+      <p class="muted-p"><button id="openPause">Pause, stop and restart: how it works</button></p>
       <h5>TOOL CHANGES</h5><div class="fields">
-        <label>How tool changes work</label><select data-s="toolChange">${opt('pause', s.toolChange, 'Pause and wait (re-zero Z yourself)')}${opt('probe', s.toolChange, 'Pause, then probe Z with a touch plate')}${opt('split', s.toolChange, 'One file per tool')}${opt('m6', s.toolChange, 'Send M6 (automatic / controller-managed)')}</select>
+        <label>How tool changes work</label><select data-s="toolChange">${opt('pause', s.toolChange, 'Pause and wait (re-zero Z yourself)')}${opt('probe', s.toolChange, 'Pause, then probe Z with a touch plate')}${opt('split', s.toolChange, 'One file per tool')}${opt('m6', s.toolChange, 'Send M6 (automatic / controller-managed)')}${opt('sensor', s.toolChange, 'Tool length sensor: set zero once')}</select>
+        <label>Sensor is measured by</label><select data-sensor="by">${opt('grblhal', s.sensor.by, 'grblHAL itself (not with ncSender)')}${opt('ncsender', s.sensor.by, 'ncSender (Manual Tool Changer plugin)')}</select>
+        <label>Check the height first<small>Comes down slowly and stops above the part once, before the first cut</small></label><input type="checkbox" data-sensor="check" ${s.sensor.check !== false ? 'checked' : ''} />
+        <label></label><button id="openSensor">How to set up the sensor</button>
         <label>Probe position X / Y<small>In work coordinates, where the touch plate sits</small></label><div style="display:flex;gap:4px"><input data-probe="x" value="${esc(s.probe.x)}" style="width:50%" /><input data-probe="y" value="${s.probe.y}" style="width:50%" /></div>
         <label>Touch plate thickness</label><div class="unit"><input data-probe="plate" value="${esc(s.probe.plate)}" /><span>mm</span></div>
         <label>Probe speed</label><div class="unit"><input data-probe="feed" value="${esc(s.probe.feed)}" /><span>mm/min</span></div>
@@ -4112,13 +4189,16 @@ function openSettings(section) {
     const k = el.dataset.s, v = el.type === 'checkbox' ? el.checked : el.value;
     if (k === 'theme') { state.theme = v; applyTheme(); }
     else if (k === 'provider') setProvider(v);
-    else s[k] = k === 'fixtureClearance' ? Number(v) || 0 : v;
+    else s[k] = k === 'fixtureClearance' || k === 'topGap' ? Math.max(0, Number(v) || 0) : v;
     save();
   });
   dlg.querySelectorAll('[data-m]').forEach(el => el.onchange = () => { m[el.dataset.m] = el.dataset.m === 'junction' ? Number(el.value) : el.value; save(); });
   dlg.querySelectorAll('[data-acc]').forEach(el => el.onchange = () => { m.accel[el.dataset.acc] = Number(el.value) || m.accel[el.dataset.acc]; save(); });
   dlg.querySelectorAll('[data-p]').forEach(el => el.onchange = () => { p[el.dataset.p] = el.dataset.p === 'spindleDelay' ? Number(el.value) : el.value; save(); });
   dlg.querySelectorAll('[data-probe]').forEach(el => el.onchange = () => { s.probe[el.dataset.probe] = Number(el.value); save(); });
+  dlg.querySelectorAll('[data-sensor]').forEach(el => el.onchange = () => { s.sensor[el.dataset.sensor] = el.type === 'checkbox' ? el.checked : el.value; save(); });
+  dlg.querySelector('#openSensor').onclick = () => openSensorGuide(() => openSettings('G-code & tool changes'));
+  dlg.querySelector('#openPause').onclick = () => openPauseGuide(() => openSettings('G-code & tool changes'));
   dlg.querySelectorAll('[data-dellog]').forEach(b => b.onclick = () => { delete state.cutLog[b.dataset.dellog]; save(); openSettings('Feeds & speeds'); });
   const ncApplyCfg = () => {
     const c = s.ncsender;
@@ -4775,7 +4855,7 @@ function checkGcode(code, postKey) {
     if (ln.length > 80 && postKey === 'grbl') longLines++;
     const f = /F([\d.]+)/.exec(ln); if (f) maxF = Math.max(maxF, +f[1]);
     const s = /S([\d.]+)/.exec(ln); if (s) maxS = Math.max(maxS, +s[1]);
-    if (postKey === 'grbl') { if (/\bM6\b/.test(ln)) unsupported.add('M6 (tool change)'); if (/\bG43\b/.test(ln)) unsupported.add('G43'); if (/\bG8[1-3]\b/.test(ln)) unsupported.add('drilling cycles G81–G83'); if (/^O\d/.test(ln)) unsupported.add('O program numbers'); if (/^%/.test(ln)) unsupported.add('% lines'); }
+    if (postKey === 'grbl') { if (/\bM6\b/.test(ln) && !(state.settings.toolChange === 'sensor' && state.settings.sensor.by === 'ncsender')) unsupported.add('M6 (tool change)'); if (/\bG43\b/.test(ln)) unsupported.add('G43'); if (/\bG8[1-3]\b/.test(ln)) unsupported.add('drilling cycles G81–G83'); if (/^O\d/.test(ln)) unsupported.add('O program numbers'); if (/^%/.test(ln)) unsupported.add('% lines'); }
   }
   const inch = /\bG20\b/.test(code), k = inch ? 25.4 : 1;
   issues.push(...inspectMotion(code)); // units, G90/G91, spindle state and bad numbers, read line by line like a controller
@@ -4787,6 +4867,16 @@ function checkGcode(code, postKey) {
   if (tr?.bad.length) issues.push(['bad', `Outside the machine’s travel: ${tr.bad.join(', ')} mm, in ${tr.ops.join(', ')}. ${travelHint(tr)}`]);
   if (tr?.below) issues.push(['warn', `Cuts ${tr.below.toFixed(1)} mm below the stock: put a spoilboard under it.`]);
   if (P.toolChange === 'pause' && state.settings.toolChange === 'm6') issues.push(['warn', 'This post can’t do automatic tool changes; it will pause instead.']);
+  const st = state.settings;
+  if (st.toolChange === 'sensor') {
+    const why = postMod.sensorProblem(postKey, st.sensor, st.homed !== false); if (why) issues.push(['bad', why]);
+    const mode = st.controller?.toolChange;
+    if (!why && st.sensor.by === 'grblhal' && mode != null && mode !== 3) issues.push(['bad', `Your controller is not set to measure tools ($341 is ${mode}, it has to be 3), so tools would not be measured. See the sensor guide.`]);
+  }
+  if (st.homed !== false && P.g53) {
+    const sb = stockBox(), room = travelTop() - (Number(st.topGap) || 0) - Math.max(sb?.zmax ?? -Infinity, ...fixtureBoxes().map(f => f.ztop));
+    if (room < 1) issues.push(['warn', 'There is hardly any room between the stock or clamps and the top of the Z travel. Check the first moves by hand.']);
+  }
   if (!issues.length) issues.push(['ok', `Looks good for ${P.name || postKey}: units, positioning, spindle, feeds and speeds are all within your machine’s limits.`]);
   return issues;
 }
@@ -4802,21 +4892,36 @@ function resumeFromSim() {
   const e = tl.entries[s.ei];
   const sb = stockBox(), safe = programSafeZ();
   const startPt = s.a || [e.moves[s.i + 1], e.moves[s.i + 2], e.moves[s.i + 3]];
-  const rest = e.moves.slice(s.i);
-  const lead = new Float32Array([0, startPt[0], startPt[1], safe, 0, startPt[0], startPt[1], Math.max(startPt[2], sb.zmax) + 2, 2, startPt[0], startPt[1], startPt[2]]);
-  const first = new Float32Array(lead.length + rest.length); first.set(lead); first.set(rest, lead.length);
-  const cut = e.op.moves === e.moves && e.op.caps?.length * 4 === e.moves.length ? e.op.caps.slice(s.i / 4) : null; // keep the slowdowns with their moves
-  const caps = cut ? new Float32Array(cut.length + 3) : null; if (caps) caps.set(cut, 3);
-  const entries = [{ op: e.op, tool: e.tool, moves: first, ...(caps ? { caps } : {}) }, ...tl.entries.slice(s.ei + 1).map(x => ({ op: x.op, tool: x.tool, moves: x.moves }))];
+  // what is still to run, with the pauses, messages and own G-code between the operations
+  const runs = new Set(tl.entries.slice(s.ei + 1).map(x => x.op)), later = state.ops.slice(state.ops.indexOf(e.op) + 1).filter(o => sim.only ? runs.has(o) : o.visible !== false); // one without a toolpath is named below, never left out
+  let entries;
+  try { entries = restartEntries(completeEntries([e.op, ...later]), s.i, startPt, { safeZ: safe, stockTop: sb.zmax }); } catch (err) { return toast(err.message, 'err'); }
+  if (!entries.some(x => x.tool)) return toast('Nothing is left to cut after this point', 'warn');
+  const tool = entries.find(x => x.tool).tool, st = state.settings, wo = activeSetup()?.workOffset || 'G54';
+  const byHal = st.toolChange === 'sensor' && st.sensor.by === 'grblhal', byNc = st.toolChange === 'sensor' && !byHal;
+  const skipped = state.ops.slice(0, state.ops.indexOf(e.op)).some(o => o.type === 'manual' && o.visible !== false && o.params?.manualKind === 'custom code');
   const dlg = modal({
     title: 'Resume from here', iconName: 'simulate', narrow: true,
     body: `<p class="muted-p">Writes a G-code file that starts at <b>${fmtTime(at)}</b> into the job, in <b>${esc(e.op.name)}</b> (${esc(toolLabel(e.tool))}) at X${startPt[0].toFixed(2)} Y${startPt[1].toFixed(2)} Z${startPt[2].toFixed(2)}, then carries on with the rest of the program.</p>
-      <ol class="steps"><li>Load <b>T${e.tool.number}</b> and make sure X/Y/Z zero are the same as before.</li><li>The file goes up to a safe height, moves over the restart point, turns the spindle on, then plunges slowly into the cut.</li><li>Tip: scrub the simulation back a little before the point where things went wrong.</li></ol>`,
+      ${byHal ? `<div class="fields"><label>Since it stopped</label><select id="rsStart"><option value="zero">I homed, reset or am not sure</option><option value="keep">Not homed, no zero changed</option></select></div>` : ''}
+      <ol class="steps"><li>If the machine lost steps, crashed or was switched off, <b>home it first</b>. X and Y zero (${esc(wo)}) then stay as they were.</li><li id="rsTool"></li><li>The file lifts Z to the top, starts the spindle and waits for it, moves over the restart point, comes down to just above the stock, and goes slowly into the cut.</li><li>Tip: scrub the simulation back a little before the point where things went wrong.</li></ol>
+      ${skipped ? '<p class="muted-p">Your own G-code from before this point is not in the restart file. Run it by hand if the job needs it.</p>' : ''}<div id="rsCheck"></div>`,
     foot: '<button id="rsNo">Cancel</button><button class="primary" id="rsOk">Save restart file</button>',
   });
   dlg.querySelector('#rsNo').onclick = closeModal;
+  const start = dlg.querySelector('#rsStart'), T = `<b>T${esc(tool.number)}</b> ${esc(tool.name || '')}`;
+  const zeroAgain = `Load ${T} and <b>set Z zero again with it</b>, on the same surface as before. If that surface is cut away, measure from one that is still there.`;
+  const explain = () => { dlg.querySelector('#rsTool').innerHTML = byNc ? `Load ${T}, tell ncSender it is loaded, and measure it on the sensor there. Don’t set zero again.` : byHal && start.value === 'keep' ? `The machine asks for ${T} and measures it on the sensor. Don’t set zero again.` : zeroAgain; };
+  explain(); if (start) start.onchange = explain;
+  let warned = false;
   dlg.querySelector('#rsOk').onclick = () => {
-    const code = postProcess(entries, { ...state.post, wcs: wcsPoint(), safeZ: safe, forceFirstToolChange: false });
+    let code;
+    try { code = postProcess(entries, { ...programOptions(), sensorStart: start?.value || 'zero' }); } catch (err) { return toast(err.message, 'err'); }
+    const bad = checkGcode(code, state.post.post).filter(i => i[0] === 'bad');
+    if (bad.length && !warned) { // show the problems first; a second click saves all the same
+      warned = true; dlg.querySelector('#rsCheck').innerHTML = bad.map(i => `<div class="chk-line bad">✗ ${esc(i[1])}</div>`).join(''); dlg.querySelector('#rsOk').textContent = 'Save anyway';
+      return;
+    }
     downloadBlob(new Blob([code], { type: 'text/plain' }), `${(state.post.programName || 'program').replace(/[^\w.-]+/g, '_')}_resume_${fmtTime(at).replace(/:/g, '-')}.nc`);
     closeModal(); toast('Restart file saved', 'ok');
   };
@@ -4927,7 +5032,7 @@ function visibleOps() { return state.ops.filter(o => o.visible !== false); }
 // Informational only; the Post dialog runs its own checks.
 function jobStatus(ops = visibleOps()) {
   const last = reports.get(state.activeSetup);
-  const result = last && last.stamp === revision(state, ops) ? last : null;
+  const result = last && last.stamp === jobStamp(ops) ? last : null;
   let block = '';
   if (!state.part) block = 'Import a part';
   else if (!ops.some(o => !toolless(o))) block = 'Add machining operations';
@@ -5150,7 +5255,7 @@ async function compareStrategies(candidates, panel, { mode = 'replace', deburr =
         const tsim = performance.now();
         requireComplete(visibleOps(), usableForPost);
         panel.phase(`Simulating · ${name}`, { from: 0, to: 1, expectedMs: 5000 });
-        const stamp = revision(state, visibleOps()), job = simJob(visibleOps().filter(simUsable), { maxCells: 600000 }); // a coarser grid: quicker to compare
+        const stamp = jobStamp(visibleOps()), job = simJob(visibleOps().filter(simUsable), { maxCells: 600000 }); // a coarser grid: quicker to compare
         const { report, moves } = await simClient.run(job, state.part.geometry.attributes.position.array, modelVersion,
           { progress: f => { panel.setFraction(f); if (panel.cancelled) simClient.cancel(); } });
         check();

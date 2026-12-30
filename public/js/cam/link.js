@@ -590,7 +590,8 @@ export function link(passes, opts) {
       };
       if (entry === 'helix' && pass.helix) {
         const { cx, cy, r } = pass.helix;
-        const h = helix(cx, cy, r, entryTop, p0[2], pass.helix.ring ? ringAngle(r) : opts.rampAngle ?? 3);
+        const b = pass.pts[1], ccw = !pass.helix.ring || (p0[0] - cx) * (b[1] - cy) - (p0[1] - cy) * (b[0] - cx) > 0; // a ring is entered the way round it is cut
+        const h = helix(cx, cy, r, entryTop, p0[2], pass.helix.ring ? ringAngle(r) : opts.rampAngle ?? 3, { ccw });
         const sIdx = trk ? firstLow(h) : 0;
         const hs = h[sIdx], ab = sIdx ? Math.min(capTop, hs[2] + clear) : capTop;
         travel(hs);

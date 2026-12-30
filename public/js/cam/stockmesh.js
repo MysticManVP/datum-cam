@@ -51,6 +51,34 @@ function cellColour(core, k, { partZ = null, intended = null, compare = false, e
 
 const packed = (c, hole) => (c[0] + 0.5 | 0) | (c[1] + 0.5 | 0) << 8 | (c[2] + 0.5 | 0) << 16 | (hole ? 0 : 255) << 24;
 
+// Wall direction around cell k0, blended along the wall. The cutter gives one direction per straight piece of its path,
+// which shades a round wall in faint flat strips. Equal steps both ways (so straight and round walls keep their true
+// direction), ending where either side turns sharply: corners stay sharp. Reads at most EDGE cells away (see _touch).
+const SPAN = 0.45, TURN = Math.cos(10 * Math.PI / 180); // mm each way
+const blend = [0, 0];
+// the cell d cells along the wall from (i0, j0), or one beside it, facing nearly the same way as (ux, uy); -1 if none
+function along(core, i0, j0, ux, uy, d) {
+  const { wnx, wny, nx, ny } = core;
+  for (let o = 0; o < 3; o++) {
+    const e = o === 2 ? 1 : -o, i = Math.round(i0 - d * uy + e * ux), j = Math.round(j0 + d * ux + e * uy), k = j * nx + i;
+    if (i >= 0 && j >= 0 && i < nx && j < ny && wnx[k] * ux + wny[k] * uy > TURN) return k;
+  }
+  return -1;
+}
+function wallDir(core, k0) {
+  const { wnx, wny, nx, rx, ry } = core, ux = wnx[k0], uy = wny[k0], i0 = k0 % nx, j0 = (k0 - i0) / nx;
+  const n = Math.min(EDGE - 2, Math.round(SPAN / Math.min(rx, ry))); // (cells are all but square)
+  let sx = ux, sy = uy;
+  for (let t = 1; t <= n; t += 2) { // every other cell is plenty, and half the work
+    const p = along(core, i0, j0, ux, uy, t), m = p < 0 ? -1 : along(core, i0, j0, ux, uy, -t);
+    if (m < 0) break;
+    sx += wnx[p] + wnx[m]; sy += wny[p] + wny[m];
+  }
+  const l = Math.sqrt(sx * sx + sy * sy);
+  blend[0] = sx / l; blend[1] = sy / l;
+  return blend;
+}
+
 // Is the block of EDGE x EDGE cells at (i0, j0) one flat face of one colour? (False if it runs off the stock.)
 // Both chunks along a border ask this about both sides, so they always agree on the points they share.
 function flatBlock(core, i0, j0, opts) {
@@ -98,7 +126,7 @@ export function buildChunk(core, a, b, opts = {}) {
         if (wnx[k] !== 0 || wny[k] !== 0) wk = k;
         else for (const o of [r0 + im, r0 + ip, rm + i, rp + i, rm + im, rm + ip, rp + im, rp + ip]) if (wnx[o] !== 0 || wny[o] !== 0) { wk = o; break; }
       }
-      if (wk >= 0 && wnx[wk] * gx + wny[wk] * gy <= 0) { const m = Math.sqrt(1 - il * il); NX[q] = wnx[wk] * m; NY[q] = wny[wk] * m; NZ[q] = il; }
+      if (wk >= 0 && wnx[wk] * gx + wny[wk] * gy <= 0) { const m = Math.sqrt(1 - il * il), u = wallDir(core, wk); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = il; }
       else { NX[q] = -gx * il; NY[q] = -gy * il; NZ[q] = il; }
     }
   }

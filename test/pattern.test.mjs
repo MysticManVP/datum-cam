@@ -86,4 +86,48 @@ if (count(d0.moves) > 0) {
   assert.equal(count(d2.moves), 2 * count(d0.moves), 'hole count doubles');
 } else console.log('note: demo part has no holes; drill check skipped');
 
+// mirrored round holes (bore, circular, thread) keep turning the same way: climb stays climb and a thread keeps its hand
+const holeTool = { ...tool, diameter: 6 };
+// signed turns about (cx, cy), split by whether Z is rising, level or falling
+const turns = (m, cx, cy) => {
+  const out = {};
+  for (let i = 4; i < m.length; i += 4) {
+    if (m[i] === 0 || m[i] === 4) continue;
+    const ax = m[i - 3] - cx, ay = m[i - 2] - cy, bx = m[i + 1] - cx, by = m[i + 2] - cy, r = Math.hypot(ax, ay);
+    if (r < 0.5 || Math.abs(r - Math.hypot(bx, by)) > 0.05) continue;
+    const a = Math.atan2(ax * by - ay * bx, ax * bx + ay * by), dz = Math.sign(Math.round((m[i + 3] - m[i - 1]) * 1e4));
+    if (Math.abs(a) > 1e-3) { const k = `${a > 0 ? 'ccw' : 'cw'} z${dz}`; out[k] = (out[k] || 0) + Math.abs(a) / (2 * Math.PI); }
+  }
+  return Object.entries(out).map(([k, v]) => `${k} ${v.toFixed(2)}`).sort();
+};
+const at = { patternType: 'mirror', patternCX: -15, patternCY: -12 };
+const thread = { threadDia: 12, pitch: 1.5 };
+for (const [type, extra] of [['bore', {}], ['circular', {}], ['thread', thread], ['thread', { ...thread, rightHand: false }], ['thread', { internal: false, threadDia: 14, pitch: 1.5 }]]) {
+  for (const direction of ['climb', 'conventional']) {
+    const P = { holeSelect: 'all detected', direction, ...extra };
+    const a = gen(type, P, holeTool).moves, t0 = turns(a, 0, 0);
+    assert.ok(t0.length, `${type}: no turning moves found`);
+    for (const mirrorAxis of ['X', 'Y']) {
+      const what = `${type} ${JSON.stringify(extra)} ${direction} mirror ${mirrorAxis}`;
+      const b = gen(type, { ...P, ...at, mirrorAxis, mirrorKeepOriginal: false }, holeTool).moves;
+      const hx = mirrorAxis === 'X' ? -30 : 0, hy = mirrorAxis === 'Y' ? -24 : 0;
+      assert.deepEqual(turns(b, hx, hy), t0, `${what}: rotation or Z direction changed`);
+      // the very same path at the mirrored hole, turned half way round for bore and thread in a left/right mirror
+      const k = mirrorAxis === 'X' && type !== 'circular' ? -1 : 1;
+      assert.equal(b.length, a.length, what);
+      for (let i = 0; i < a.length; i += 4) {
+        if (a[i] === 4) continue;
+        assert.ok(b[i] === a[i] && Math.hypot(b[i + 1] - hx - k * a[i + 1], b[i + 2] - hy - k * a[i + 2], b[i + 3] - a[i + 3]) < 1e-3, `${what}: path differs at move ${i / 4}`);
+      }
+      // with the original kept, the first copy is untouched
+      const both = gen(type, { ...P, ...at, mirrorAxis }, holeTool).moves;
+      assert.deepEqual([...both.slice(0, a.length - 4)], [...a.slice(0, -4)], `${what}: original changed`); // all but the final lift
+    }
+  }
+}
+// tapping: the cycle's hole list is mirrored too
+const tapTool = { type: 'tap', diameter: 10, pitch: 1.5, flutes: 3 };
+const tp = gen('tap', { holeSelect: 'all detected', ...at, mirrorAxis: 'X' }, tapTool).cycle.holes;
+assert.deepEqual(tp.map(h => Math.round(h.x) || 0), [0, -30], 'mirrored tap holes');
+
 console.log('pattern.test.mjs: all checks passed');

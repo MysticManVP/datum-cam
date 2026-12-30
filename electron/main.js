@@ -93,6 +93,8 @@ async function createWindow() {
     return;
   }
   log(`server listening on port ${port}`);
+  // saved projects and settings belong to the usual port, so on another one the app looks brand new: say why
+  if (port !== PREFERRED_PORT) showError('Your saved projects and settings are not showing', `Nothing has been deleted. Another program is using port ${PREFERRED_PORT}, which Datum CAM needs to show them. Close Datum CAM, restart Windows and open it again. Anything saved before then will not be kept.`);
   win = new BrowserWindow({
     width: 1600, height: 960, minWidth: 1000, minHeight: 640,
     backgroundColor: '#14171b', title: 'Datum CAM', show: false,

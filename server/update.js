@@ -29,13 +29,18 @@ export function updatePlan(mode, { setup, portable }, latest, current) {
 }
 
 // Runs the downloaded installer silently once this app has quit; --force-run starts the app afterwards.
-export function buildInstallerScript({ pid, setup }) {
+// If the installer can't run or fails (blocked by antivirus, say), the old copy is opened again.
+export function buildInstallerScript({ pid, setup, app }) {
   return `$ErrorActionPreference = 'SilentlyContinue'
 $pidToWait = ${Number(pid)}
 $setup = '${psq(setup)}'
+$app = '${psq(app || '')}'
+$env:PORTABLE_EXECUTABLE_FILE = $null # so the installed app doesn't think it is the portable one
 try { Wait-Process -Id $pidToWait -Timeout 60 } catch {}
 Start-Sleep -Milliseconds 800
-Start-Process -FilePath $setup -ArgumentList '/S','--force-run' -Wait
+$run = $null
+$run = Start-Process -FilePath $setup -ArgumentList '/S','--force-run' -Wait -PassThru
+if ($app -and (-not $run -or $run.ExitCode -ne 0) -and (Test-Path -LiteralPath $app)) { Start-Process -FilePath $app }
 for ($i = 0; $i -lt 30; $i++) {
   if (-not (Test-Path -LiteralPath $setup)) { break }
   try { Remove-Item -LiteralPath $setup -Force -ErrorAction Stop } catch { Start-Sleep -Seconds 2 }
@@ -215,7 +220,8 @@ export function updateRouter({ version, onQuit, mode } = {}) {
     const exe = process.env.PORTABLE_EXECUTABLE_FILE;
     let tmp = null, out = null, finished = false;
     const ac = new AbortController();
-    const cleanup = () => { try { out?.destroy(); } catch {} if (tmp) try { fs.rmSync(tmp, { force: true }); } catch {} };
+    // retries: Windows keeps a just-written file busy for a moment (closing, antivirus)
+    const cleanup = () => { try { out?.destroy(); } catch {} if (tmp) try { fs.rmSync(tmp, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }); } catch {} };
     res.on('close', () => { if (!finished) { ac.abort(); cleanup(); } });
     if (applying) { emit({ type: 'error', message: 'An update is already being downloaded.' }); return res.end(); }
     applying = true;
@@ -235,9 +241,10 @@ export function updateRouter({ version, onQuit, mode } = {}) {
         if (Date.now() - last > 150) { last = Date.now(); emit({ type: 'progress', received, total }); }
       });
       await new Promise((resolve, reject) => {
-        dl.on('error', reject); out.on('error', reject);
+        dl.on('error', () => reject(new Error('The download was incomplete. Please try again.'))); // a dropped connection just says "aborted"
+        out.on('error', reject);
         ac.signal.addEventListener('abort', () => reject(new Error('Cancelled')));
-        out.on('finish', resolve);
+        out.on('close', resolve); // closed, not just written: it can be deleted or run now
         dl.pipe(out);
       });
       emit({ type: 'progress', received, total });
@@ -248,7 +255,7 @@ export function updateRouter({ version, onQuit, mode } = {}) {
       if (hash.digest('hex') !== m[1].toLowerCase()) throw new Error('The downloaded file failed its safety check. Please try again.');
 
       const script = path.join(os.tmpdir(), `datum-cam-update-${process.pid}.ps1`);
-      const body = useInstaller ? buildInstallerScript({ pid: process.pid, setup: tmp }) : buildScript({ pid: process.pid, exe, tmp });
+      const body = useInstaller ? buildInstallerScript({ pid: process.pid, setup: tmp, app: exe || process.execPath }) : buildScript({ pid: process.pid, exe, tmp });
       fs.writeFileSync(script, '\ufeff' + body, 'utf8'); // BOM so Windows PowerShell reads non-ASCII paths correctly
       if (useInstaller) tmp = null; // the script runs the installer, then deletes it
       await launchOutsideApp(script);

@@ -73,6 +73,40 @@ assert.equal(d.available, false); assert.equal(d.current, cur);
 const ap = await fetch(`http://127.0.0.1:${appPort}/api/update/apply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
 assert.match((await ap.text()), /"type":"error"/);
 
+// failed downloads: a plain message, no installer left behind, and the app keeps running
+const { UPDATE_DIR, buildInstallerScript } = await import('../server/update.js');
+const fsm = await import('node:fs'), { createHash } = await import('node:crypto');
+const payload = Buffer.alloc(200000, 7);
+let cut = false;
+const files = http.createServer((q, r) => { r.writeHead(200, { 'content-length': payload.length }); if (cut) return r.write(payload.subarray(0, 1000), () => r.destroy()); r.end(payload); }).listen(0, '127.0.0.1');
+await new Promise(r => files.once('listening', r));
+const setup = digest => ({ name: 'Datum-CAM-Setup-9.9.9.exe', size: payload.length, digest, browser_download_url: `http://127.0.0.1:${files.address().port}/setup` });
+process.env.PORTABLE_EXECUTABLE_FILE = 'C:\\nowhere\\Datum-CAM-portable.exe'; // portable mode, so apply runs
+for (const [digest, broken, says] of [['sha256:' + '0'.repeat(64), false, /safety check/], [null, false, /no checksum/], ['sha256:' + createHash('sha256').update(payload).digest('hex'), true, /incomplete/]]) {
+  cut = broken;
+  release = { tag_name: 'v9.9.9', assets: [setup(digest)] };
+  const text = await (await fetch(`http://127.0.0.1:${appPort}/api/update/apply`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).text();
+  assert.match(text, says);
+  assert.equal(fsm.existsSync(`${UPDATE_DIR()}/Datum-CAM-Setup.exe`), false);
+}
+delete process.env.PORTABLE_EXECUTABLE_FILE;
+files.closeAllConnections(); files.close();
+
+// an installer that can't run: the old copy is opened again (stand-ins for both; Windows only)
+if (process.platform === 'win32') {
+  const { execFileSync } = await import('node:child_process');
+  const dir = fsm.mkdtempSync((await import('node:os')).tmpdir() + '/datum-upd-test-');
+  const bad = `${dir}\\setup.exe`, old = `${dir}\\old.cmd`, ran = `${dir}\\ran.txt`, ps1 = `${dir}\\go.ps1`;
+  fsm.writeFileSync(bad, 'not a program');
+  fsm.writeFileSync(old, '@echo off\r\necho ok> "%~dp0ran.txt"\r\n');
+  fsm.writeFileSync(ps1, '\ufeff' + buildInstallerScript({ pid: 0, setup: bad, app: old }), 'utf8');
+  execFileSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], { stdio: 'ignore', timeout: 60000 });
+  for (let i = 0; i < 50 && !fsm.existsSync(ran); i++) await new Promise(r => setTimeout(r, 200));
+  assert.equal(fsm.existsSync(ran), true, 'old copy reopened');
+  assert.equal(fsm.existsSync(bad), false, 'bad installer removed');
+  fsm.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}
+
 release = null; // API returns 500
 d = await check();
 assert.equal(d.available, false); assert.ok(d.error);

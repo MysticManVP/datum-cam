@@ -26,9 +26,26 @@ export class StockCore {
     this.cx = Math.ceil((this.nx - 1) / CHUNK); this.cy = Math.ceil((this.ny - 1) / CHUNK);
     this.dirty = new Uint8Array(this.cx * this.cy).fill(1);
     this.tx = Math.ceil(this.nx / TILE); this.ty = Math.ceil(this.ny / TILE);
-    this.saved = new Array(this.tx * this.ty).fill(null); // stored copy the live tile still equals (null: untouched stock)
+    this.saved = new Array(this.tx * this.ty).fill(null); // stored copy the live tile still equals (null: not cut yet)
     this.changed = new Uint8Array(this.tx * this.ty);     // live tile differs from `saved`
     this.work = 0; // cells visited, a machine-independent measure of effort
+    this.base = null;  // starting heights, when the stock is not a full block (see start)
+    this.floor = null; // height of the underside, where earlier sides cut up from below
+  }
+
+  // Start from what earlier setups left (cam/carryover.js), before anything is cut.
+  start(top, floor) {
+    this.base = top; this.h.set(top);
+    const { zmin } = this.stock;
+    if (!floor.some(f => f > zmin)) return;
+    this.floor = floor;
+    // a cell cut down to its underside is open right through
+    const touch = this._touch;
+    this._touch = (c0, c1, j) => {
+      const { h } = this;
+      for (let k = j * this.nx + c0, e = j * this.nx + c1; k <= e; k++) if (h[k] > zmin && h[k] <= floor[k] + 1e-3) h[k] = zmin;
+      touch.call(this, c0, c1, j);
+    };
   }
 
   heightAt(x, y) {
@@ -75,8 +92,10 @@ export class StockCore {
   _sweep(ax, ay, az, bx, by, bz, flat) {
     const s = this.stock, R = this.R, prof = this.prof;
     const { nx, ny, h, rx, ry, dx, dy, wnx, wny, owner, deep, cur: me } = this;
-    const res = Math.min(rx, ry), M = R + res, M2 = M * M, R2 = R * R, maxOff = 1.0 * res;
-    const Rin = Math.max(0, R - res), Rin2 = Rin * Rin, top = s.zmax - 1e-4;
+    // every corner of a wall triangle (diagonal neighbours too: 1.42 cells) must land on the wall, or thin faces twist.
+    // Shaped cutters only reach that far out at tall walls, so scallops keep their shape
+    const res = Math.min(rx, ry), far = 1.5 * Math.max(rx, ry), maxOff = flat ? far : res, tall = 4 * far, M = R + far, M2 = M * M, R2 = R * R;
+    const Rin = Math.max(0, R - far), Rin2 = Rin * Rin, top = s.zmax - 1e-4;
     const j0 = Math.max(0, Math.ceil((Math.min(ay, by) - M - s.ymin) / ry)), j1 = Math.min(ny - 1, Math.floor((Math.max(ay, by) + M - s.ymin) / ry));
     if (j0 > j1) return;
     const ex = bx - ax, ey = by - ay, ez = bz - az, L2 = ex * ex + ey * ey, point = L2 < 1e-12;
@@ -147,20 +166,26 @@ export class StockCore {
           let lowered = false;
           if (zz < hk) { h[idx] = zz; owner[idx] = me; lowered = true; deep[idx] = 0; }
           else if (!(zz <= hk + 1e-4 && zz < top) || deep[idx]) continue;
-          if (d2 <= Rin2) deep[idx] = 1;
-          let ox = 0, oy = 0, nxw = 0, nyw = 0;
-          if (d2 > Rin2) {
-            const rho = Math.sqrt(d2);
-            if (rho > 1e-9) { const m = Math.min(R - rho, maxOff) / rho; ox = cx * m; oy = cy * m; nxw = -cx / rho; nyw = -cy / rho; }
+          let edge = d2 > Rin2, ox = 0, oy = 0, nxw = 0, nyw = 0, rho = 0;
+          if (edge) {
+            rho = Math.sqrt(d2);
+            if (!flat && R - rho > res) { // shaped cutter, more than a cell inside: only if a tall wall stands just outside
+              const out = (R - rho + res) / rho, u = i + Math.round(cx * out / rx), v = j + Math.round(cy * out / ry);
+              edge = u >= 0 && v >= 0 && u < nx && v < ny && h[v * nx + u] - zz > tall;
+            }
           }
-          if (!lowered && (d2 > Rin2 ? ox * ox + oy * oy <= dx[idx] * dx[idx] + dy[idx] * dy[idx] : dx[idx] === 0 && dy[idx] === 0)) continue;
+          if (!edge) deep[idx] = 1;
+          else if (rho > 1e-9) { const m = Math.min(R - rho, far) / rho; ox = cx * m; oy = cy * m; nxw = -cx / rho; nyw = -cy / rho; }
+          if (!lowered && (edge ? ox * ox + oy * oy <= dx[idx] * dx[idx] + dy[idx] * dy[idx] : dx[idx] === 0 && dy[idx] === 0)) continue;
           if (i === 0 && ox < 0) ox = 0; else if (i === nx - 1 && ox > 0) ox = 0;
           if (j === 0 && oy < 0) oy = 0; else if (j === ny - 1 && oy > 0) oy = 0;
           dx[idx] = ox; dy[idx] = oy; wnx[idx] = nxw; wny[idx] = nyw;
         } else {
           const zEdge = (point ? zlow : az + ez * t) + profR;
           if (!(zEdge < hk - 1e-4)) continue;
-          const rho = Math.sqrt(d2), m = Math.min(rho - R, maxOff), cur = Math.hypot(dx[idx], dy[idx]);
+          const rho = Math.sqrt(d2);
+          if (rho - R > maxOff && !(hk - zEdge > tall)) continue;
+          const m = Math.min(rho - R, far), cur = Math.hypot(dx[idx], dy[idx]);
           if (cur !== 0 && m > cur) continue;
           let ox = -cx / rho * m, oy = -cy / rho * m;
           if (i === 0 && ox < 0) ox = 0; else if (i === nx - 1 && ox > 0) ox = 0;
@@ -225,7 +250,7 @@ export class StockCore {
     for (let j = j0, o = 0; j < j1; j++, o += w) {
       const a = j * nx + i0, b = j * nx + i1;
       if (s) { this.h.set(s.h.subarray(o, o + w), a); this.owner.set(s.owner.subarray(o, o + w), a); this.deep.set(s.deep.subarray(o, o + w), a); }
-      else { this.h.fill(this.stock.zmax, a, b); this.owner.fill(-1, a, b); this.deep.fill(0, a, b); }
+      else { if (this.base) this.h.set(this.base.subarray(a, b), a); else this.h.fill(this.stock.zmax, a, b); this.owner.fill(-1, a, b); this.deep.fill(0, a, b); }
       dx.fill(0, a, b); dy.fill(0, a, b); wnx.fill(0, a, b); wny.fill(0, a, b);
       this._touch(i0, i1 - 1, j);
     }

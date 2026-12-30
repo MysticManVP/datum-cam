@@ -35,8 +35,8 @@ app.whenReady().then(async () => {
   wc.session.webRequest.onBeforeRequest({ urls: ['http://127.0.0.1/api/ai/usage*', 'http://127.0.0.1/api/update*'] }, (_d, cb) => cb({ cancel: true }));
   await win.loadURL(`http://127.0.0.1:${port}`);
   const run = s => wc.executeJavaScript(s);
-  const until = async (expr, what = expr) => {
-    for (let i = 0; i < 200; i++) { if (await run(`Boolean(${expr})`)) return; await new Promise(r => setTimeout(r, 150)); }
+  const until = async (expr, what = expr, tries = 200) => {
+    for (let i = 0; i < tries; i++) { if (await run(`Boolean(${expr})`)) return; await new Promise(r => setTimeout(r, 150)); }
     console.log('on screen:', await run("[...document.querySelectorAll('.aitask, #modal, dialog, .toast')].map(e => e.innerText).join(' || ').slice(0, 900)")); throw new Error(`Timed out waiting for: ${what}`);
   };
   const step = msg => console.log('·', msg);
@@ -60,7 +60,8 @@ app.whenReady().then(async () => {
   const saved = "JSON.parse(localStorage.getItem('datum.project.' + JSON.parse(localStorage.getItem('datum.projects')).active))", learned = "JSON.parse(localStorage.getItem('datum.global')).learn";
   const search = words => run(`click('#quickFind'); (() => { const i = q('.job-search[open] input'); i.value = ${JSON.stringify(words)}; i.dispatchEvent(new Event('input')); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()`);
   const text = () => run("q('#modal').innerText"), settle = ms => new Promise(r => setTimeout(r, ms));
-  const planned = async () => { await until("q('.lab-dialog') || !q('.aitask') && (/Toolpaths ready|planned/.test(q('.modal-head')?.innerText || '') || q('.err-line'))", 'plan'); return text(); };
+  // a plan is generated and simulated for real: about 30 s each on a PC without a graphics card, so it gets 3 min
+  const planned = async () => { await until("q('.lab-dialog') || !q('.aitask') && (/Toolpaths ready|planned/.test(q('.modal-head')?.innerText || '') || q('.err-line'))", 'plan', 1200); return text(); };
 
   step('Can I make this? A plate with a pocket on each side');
   await drop(twoSided(), 'plate.stl'); await until("/plate/.test(q('#tree').innerText)", 'part'); await settle(1200);

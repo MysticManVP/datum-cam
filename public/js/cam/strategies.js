@@ -1338,11 +1338,13 @@ function bore(ctx) {
   const pitch = Number(q.pitch) > 0 ? Number(q.pitch) : Math.min(q.stepdown, q._maxDOC, R * 0.5); // auto: 0.25·D, within machine depth limits
   const safeZ = stock.zmax + q.clearance, retractZ = stock.zmax + q.retract;
   const moves = [];
-  const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2] });
+  let hole; // the centre each move belongs to: a mirrored copy moves whole holes (see applyPattern)
+  const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2], hole });
   for (const h of holes) {
     const rh = h.diameter / 2 - R - q.radialLeave;
     if (rh < 0.02) { ctx.warn.push(`Hole Ø${h.diameter} too small for Ø${tool.diameter} tool`); continue; }
     const top = Math.max(h.top, stockOver(ctx, h.x, h.y, h.diameter / 2)), zb = h.bottom + q.axialLeave;
+    hole = [h.x, h.y];
     if (!moves.length) M(RAPID, [h.x + rh, h.y, safeZ]);
     M(RAPID, [h.x + rh, h.y, retractZ]); M(RAPID, [h.x + rh, h.y, top + 1]);
     const hx = helixPts(h.x, h.y, rh, top + 0.5, zb, pitch, q.direction !== 'conventional');
@@ -1386,7 +1388,7 @@ function circular(ctx) {
       rs.push(rmax);
       rs.forEach((r, i) => passes.push({
         pts: with3(circleLoop(h.x, h.y, r, 0.2, q.direction !== 'conventional'), z), closed: true,
-        entry: i === 0 ? 'helix' : 'plunge', helix: { cx: h.x, cy: h.y, r: rs[0], ring: i === 0 }, zTop: zPrev,
+        entry: i === 0 ? 'helix' : 'plunge', helix: { cx: h.x, cy: h.y, r: rs[0], ring: i === 0 }, zTop: zPrev, hole: [h.x, h.y],
       }));
       zPrev = z;
     }
@@ -1402,10 +1404,12 @@ function thread(ctx) {
   const userDia = Number(q.threadDia) > 0 ? Number(q.threadDia) : 0;
   const userPitch = q.pitch !== 'auto' && Number(q.pitch) > 0 ? Number(q.pitch) : 0;
   const passes = Math.min(8, Math.max(1, Math.round(Number(q.radialPasses) || 1)));
-  // right-hand internal, bottom-up = CCW (climb); left-hand reverses
-  const ccw = (q.rightHand !== false) === internal;
+  // Right-hand is counter-clockwise going up, or clockwise going down. Inside, from the bottom up: right-hand = CCW (climb),
+  // left-hand reverses. Outside always clockwise (climb): right-hand from the top down, left-hand from the bottom up.
+  const right = q.rightHand !== false, ccw = internal && right, down = !internal && right;
   const moves = [];
-  const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2] });
+  let hole; // the centre each move belongs to: a mirrored copy moves whole holes (see applyPattern)
+  const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2], hole });
   let skipped = 0;
   for (const h of orderHoles(holeList(ctx), !!q.shortRoute)) {
     // what to cut: the user's size, else the standard thread whose tap drill matches this hole
@@ -1425,16 +1429,22 @@ function thread(ctx) {
     const len = Number(q.threadDepth) > 0 ? Number(q.threadDepth) : (h.top - h.bottom);
     const zTop = h.top, zBot = Math.max(h.bottom, h.top - len) + (h.through ? 0 : 0.2); // blind: stay off the floor
     const centre = internal ? [h.x, h.y] : [h.x + rFinal + R + 1, h.y];
+    hole = [h.x, h.y];
     if (!moves.length) M(RAPID, [centre[0], centre[1], safeZ]);
     M(RAPID, [centre[0], centre[1], retractZ]);
     M(RAPID, [centre[0], centre[1], Math.max(zTop, stock.zmax) + 1]);
-    for (const r of radii) {
-      M(PLUNGE, [centre[0], centre[1], zBot]);
+    const zFrom = down ? zTop : zBot, zTo = down ? zBot : zTop;
+    for (const [k, r] of radii.entries()) {
+      M(PLUNGE, [centre[0], centre[1], zFrom]);
       // lead-in arc from the centre to the thread radius, then one pitch per turn up to the top
-      for (let s = 1; s <= 12; s++) { const t = s / 12; M(RAMP, [centre[0] + (h.x + r - centre[0]) * t, h.y + (internal ? Math.sin(t * Math.PI / 2) * r * 0.3 * (1 - t) : 0), zBot]); }
-      for (const p of helixPts(h.x, h.y, r, zBot, zTop, pitch, ccw)) M(CUT, p);
+      for (let s = 1; s <= 12; s++) { const t = s / 12; M(RAMP, [centre[0] + (h.x + r - centre[0]) * t, h.y + (internal ? Math.sin(t * Math.PI / 2) * r * 0.3 * (1 - t) : 0), zFrom]); }
+      for (const p of helixPts(h.x, h.y, r, zFrom, zTo, pitch, ccw)) M(CUT, p);
       const l = moves[moves.length - 1];
-      M(CUT, [internal ? h.x : l.x + 1, internal ? h.y : l.y, l.z]); // back to the centre before the next pass
+      if (internal) { M(CUT, [h.x, h.y, l.z]); continue; } // back to the centre before the next pass
+      // outside: straight away from the boss, wherever the helix ended, and over the top to the start of the next pass
+      const out = (centre[0] - h.x) / r;
+      M(CUT, [h.x + (l.x - h.x) * out, h.y + (l.y - h.y) * out, l.z]);
+      if (k < radii.length - 1) { M(RAPID, [moves.at(-1).x, moves.at(-1).y, retractZ]); M(RAPID, [centre[0], centre[1], retractZ]); }
     }
     M(RAPID, [moves[moves.length - 1].x, moves[moves.length - 1].y, retractZ]);
   }

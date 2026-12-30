@@ -10,7 +10,7 @@ Read this whole file first. It covers what the project is, how the owner wants y
 - It is an Electron app with an Express server (`server/`) and a Three.js front end (`public/js/`). Toolpath generation runs in a worker (`public/js/cam/`).
 - The AI features call the Claude Code CLI and the Codex CLI with the user's subscription logins. They never use paid API keys.
 - **Repo:** `github.com/MysticManVP/datum-cam` (public, so the in-app updater can read releases without a login). It was under another account name until Dec 2026; the updater uses the repository number, so a rename can't break or hijack it.
-- **Latest release:** v4.0.0 (part placed in a plate, draggable clamps, big plates left alone, spot drill limits, tools and order kept for the job, fastest way to cut; v3.1.0: tabs only where stock holds them: `placeTabs` in `cam/strategies.js`; 2D contours rough and finish at every depth; coolant and tab size per machine; tool dragging and numbering; v3.0.0: projects panel, new ribbon, checked assistant changes, safe tabs, exact round and pocket walls, load graph, tool picker, origin on stock or part; v2.10.0: part check, plan the sides, instant plan, cutter load, learning from the user; v2.9.1: Scallop no longer runs forever on large stock; v2.9.0: ramps instead of plunges, AI plan check, tools from a store link, the AI only uses the user's cutters; v2.8.1: custom G-code keeps its lines, safer imports; v2.8.0 added safe start and resume, results-first simulation in a worker, one file per operation; v2.7.2 added Gemini usage bars; v2.7.1 fixed CAD machines; v2.7.0 added the Add Machine wizard and Fusion export). §6 describes v2.2.0 and is kept for background; newer changes are in `release-notes/`.
+- **Latest release:** v4.1.0 (tool length sensor, safer moves around stops, restart files, side 2 from what side 1 left, outside threads with the right hand; v4.0.0: part placed in a plate, draggable clamps, big plates left alone, spot drill limits, tools and order kept for the job, fastest way to cut; v3.1.0: tabs only where stock holds them: `placeTabs` in `cam/strategies.js`; 2D contours rough and finish at every depth; coolant and tab size per machine; tool dragging and numbering; v3.0.0: projects panel, new ribbon, checked assistant changes, safe tabs, exact round and pocket walls, load graph, tool picker, origin on stock or part; v2.10.0: part check, plan the sides, instant plan, cutter load, learning from the user; v2.9.1: Scallop no longer runs forever on large stock; v2.9.0: ramps instead of plunges, AI plan check, tools from a store link, the AI only uses the user's cutters; v2.8.1: custom G-code keeps its lines, safer imports; v2.8.0 added safe start and resume, results-first simulation in a worker, one file per operation; v2.7.2 added Gemini usage bars; v2.7.1 fixed CAD machines; v2.7.0 added the Add Machine wizard and Fusion export). §6 describes v2.2.0 and is kept for background; newer changes are in `release-notes/`.
 
 ### Key files
 | Area | Files |
@@ -105,22 +105,19 @@ Why not GitHub Actions: in Dec 2026 its Windows runner kept failing the launch t
 
 ## 7. Known limits and open items
 - **Sim display:**
-  - The tall round boss wall in the sim shows faint vertical streaks. This is a heightfield limit.
   - Some rim lines are left out where the heightfield rim is ragged; that is deliberate, because no line is better than a noisy one.
   - A possible upgrade is to smooth rim heights before judging them, or fit circles for round bosses.
 - **Display options:**
   - There is no Visual Style menu yet (Shaded / Shaded with edges / Wireframe) and no ViewCube. Both were offered and not yet picked.
   - There is also no UI toggle for effects (localStorage `datum.effects`).
-- **v2.1 updater checks still not done on a real PC:**
-  - an installed copy updating itself (test hooks `DATUM_UPDATE_API=<url>` and `DATUM_UPDATE_ALLOW_HTTP_LOCAL=1`)
-  - a portable copy moving to installed with "Install as an app", keeping its data (saved data lives in the browser storage of the local server page, so it depends on getting the same port)
-  - running the portable and installed copies at the same time
-  - The GitHub workflow now covers install, launch and uninstall.
+- **Updater:** checked with real builds (3.1.0 to 4.0.0, installed and portable, failed downloads) by `node test/update-real.mjs [old new]`. Run it before a release; it refuses when Datum CAM or its profile is on the PC. Only one copy of the app runs at a time. Not checked: a download from GitHub itself with SmartScreen, and the same-version "Install as an app" button.
+- **G-code motion** (`post.js`): Z up before the spindle stops, never across and down in one move, modes set again after every pause. `test/safemotion.test.mjs` runs programs on a pretend grblHAL with real tool lengths: extend it with every change to starts, pauses or tool changes.
+- **Tool length sensor** (`toolChange: 'sensor'`): `grblhal` ($341=3; needs `$TLR` in the file, which ncSender can't send) or `ncsender` (its Manual Tool Changer plugin; the tool must be set there BEFORE Z zero). Never run on a real machine yet.
+- **Stock carried over from earlier setups** (`cam/carryover.js`): undersides are tracked but not drawn, tunnels cut from the side stay solid, and the GPU replay still starts from a full block.
 - **Other open items:**
-  - Mirrored bore and thread copies cut conventional instead of climb.
-  - Simulating setup 2 starts from fresh stock.
+  - Thread milling has no climb / conventional choice (it always climbs, except left-hand inside).
   - The worker's stickout check ignores uncut stock when there's no remaining-stock map. The sim check covers that case.
-  - ncSender has only been tested against `scripts/fake-ncsender.mjs`.
+  - ncSender: the link follows the source of v2.0.271 and `scripts/fake-ncsender.mjs` answers the same way, but it has not been tried with a real one.
   - Thin-wall ordering and step-up passes have only synthetic tests.
 - **Sim internals (keep these):**
   - The gouge check uses part heights eroded by 0.4 mm (`sim.partZ`). The leftover check uses the raw ones (`sim.partRaw`).

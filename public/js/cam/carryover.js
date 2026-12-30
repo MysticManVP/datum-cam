@@ -1,0 +1,119 @@
+// What earlier setups leave of the block, seen from a later one: the height the stock starts at in every cell, and how
+// high earlier sides have cut up from underneath. Maths only, no DOM, so Node can test it.
+//
+// Every setup places the part the same way (turned, then moved until its lowest corner is at 0, see prepareGeometry),
+// so between two setups turned by quarter turns:  here = M · there + t, with t = the part's size on the axes M reverses.
+import { StockCore } from './stockcore.js';
+
+const EPS = 1e-3;
+
+// Rz·Ry·Rx, the order the part is turned in
+function turn([a = 0, b = 0, c = 0]) {
+  const r = v => v * Math.PI / 180, ca = Math.cos(r(a)), sa = Math.sin(r(a)), cb = Math.cos(r(b)), sb = Math.sin(r(b)), cc = Math.cos(r(c)), sc = Math.sin(r(c));
+  return [[cc * cb, cc * sb * sa - sc * ca, cc * sb * ca + sc * sa], [sc * cb, sc * sb * sa + cc * ca, sc * sb * ca - cc * sa], [-sb, cb * sa, cb * ca]];
+}
+
+// How coordinates of a setup turned `from` map to one turned `to`; size: the part's size in the `to` setup.
+// null when the two are not a whole number of quarter turns apart. partSize: the part's size in the `from` setup.
+export function between(from, to, size) {
+  const A = turn(to), B = turn(from);
+  const M = A.map(row => [0, 1, 2].map(j => row[0] * B[j][0] + row[1] * B[j][1] + row[2] * B[j][2]));
+  if (M.some(row => row.some(v => Math.abs(v - Math.round(v)) > 2e-3))) return null;
+  for (const row of M) for (let j = 0; j < 3; j++) row[j] = Math.round(row[j]) || 0;
+  const t = M.map((row, i) => row.includes(-1) ? size[i] : 0);
+  const partSize = [0, 1, 2].map(j => size[M.findIndex(row => row[j])]);
+  return { M, t, partSize };
+}
+
+// Cut finished toolpaths into a stock.
+export function cutMoves(core, list) {
+  for (const { tool, moves: m } of list || []) {
+    core.setTool(tool);
+    for (let i = 0, p = -1; i < m.length; i += 4) {
+      if (m[i] === 4) continue;
+      if (p >= 0 && m[i] !== 0) core.segment([m[p + 1], m[p + 2], m[p + 3]], [m[i + 1], m[i + 2], m[i + 3]]);
+      p = i;
+    }
+  }
+}
+
+// core: the new setup's untouched stock. setups: [{ stock, M, t, ops: [{ tool, moves }] }], the earlier ones in order.
+// Returns { top, floor } per cell of core, or null when nothing was taken off. Cuts only ever remove, so each earlier
+// setup is worked out from a full block and what they remove is added up. Where unsure, material stays.
+export function carryStart(core, setups, maxCells) {
+  const { nx, ny, rx, ry, stock: s } = core, n = nx * ny;
+  const top = new Float32Array(n).fill(s.zmax), floor = new Float32Array(n).fill(s.zmin);
+  const lo = [s.xmin, s.ymin];
+  for (const su of setups || []) {
+    if (!su.ops.length) continue;
+    const old = new StockCore(su.stock, maxCells);
+    cutMoves(old, su.ops);
+    const { M, t } = su, b = old.stock, min = [b.xmin, b.ymin, b.zmin], max = [b.xmax, b.ymax, b.zmax];
+    // each old axis i follows one new axis: old[i] = sign[i] * (new[axis[i]] - t[axis[i]])
+    const axis = [0, 1, 2].map(i => M.findIndex(row => row[i])), sign = [0, 1, 2].map(i => M[axis[i]][i]);
+    const back = (i, v) => sign[i] * (v - t[axis[i]]), inside = (i, v) => v >= min[i] - EPS && v <= max[i] + EPS;
+    const cell = (i, v) => Math.max(0, Math.min((i ? old.ny : old.nx) - 1, Math.round((v - min[i]) / (i ? old.ry : old.rx))));
+    // take [a, b] (new heights) off cell k: only what reaches down from the top or up from the underside shows
+    const take = (k, a, b) => {
+      const down = b >= top[k] - EPS, up = a <= floor[k] + EPS;
+      if (down) top[k] = Math.max(s.zmin, Math.min(top[k], a));
+      if (up) floor[k] = Math.min(s.zmax, Math.max(floor[k], b));
+    };
+    if (axis[2] === 2) { // old up is up or down here
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const at = [s.xmin + i * rx, s.ymin + j * ry], x = back(0, at[axis[0]]), y = back(1, at[axis[1]]);
+        if (!inside(0, x) || !inside(1, y)) continue;
+        const h = old.h[cell(1, y) * old.nx + cell(0, x)];
+        if (!(h < b.zmax - EPS)) continue;
+        const z = Math.max(h, b.zmin);
+        if (sign[2] > 0) take(j * nx + i, z + t[2], b.zmax + t[2]); else take(j * nx + i, t[2] - b.zmax, t[2] - z);
+      }
+      continue;
+    }
+    // old up is sideways here: u is the old axis that now stands upright, v the one that stays level
+    const u = axis[0] === 2 ? 0 : 1, v = 1 - u, across = axis[2], along = axis[v];
+    const len = u ? old.ny : old.nx, step = u ? old.ry : old.rx;
+    const zOf = q => t[2] + sign[u] * q; // new height of old coordinate q
+    const boxLo = Math.min(zOf(min[u]), zOf(max[u])), boxHi = Math.max(zOf(min[u]), zOf(max[u]));
+    // for every line along u: the running highest stock, going down from the new top and up from the new underside
+    const run = (z, dir) => {
+      if (z < boxLo - EPS || z > boxHi + EPS) return null; // outside the old block: solid
+      const q0 = cell(u, back(u, z)), d = dir * sign[u], count = d > 0 ? len - q0 : q0 + 1, lines = u ? old.nx : old.ny;
+      const high = new Float32Array(count * lines);
+      for (let l = 0; l < lines; l++) for (let c = 0, m = -Infinity; c < count; c++) {
+        const q = q0 + d * c, h = old.h[u ? q * old.nx + l : l * old.nx + q];
+        m = Math.max(m, h < b.zmax - EPS ? h : Infinity);
+        high[l * count + c] = m;
+      }
+      // how far from z the cut runs at depth w, as a new height (z itself when it does not start there)
+      return (l, w) => {
+        let a = 0, e = count;
+        while (a < e) { const m = (a + e) >> 1; if (high[l * count + m] <= w + EPS) a = m + 1; else e = m; }
+        if (!a) return z;
+        if (a === count) return dir < 0 ? boxLo : boxHi;
+        return zOf(min[u] + (q0 + d * (a - 0.5)) * step);
+      };
+    };
+    const down = run(s.zmax, -1), up = run(s.zmin, 1);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const at = [lo[0] + i * rx, lo[1] + j * ry], w = back(2, at[across]), c = back(v, at[along]);
+      if (!inside(2, w) || !inside(v, c)) continue;
+      const k = j * nx + i, l = cell(v, c);
+      if (down) { const z = down(l, w); if (z < s.zmax) take(k, z, s.zmax); }
+      if (up) { const z = up(l, w); if (z > s.zmin) take(k, s.zmin, z); }
+    }
+  }
+  let any = false;
+  for (let k = 0; k < n; k++) {
+    if (top[k] <= floor[k] + EPS) { top[k] = s.zmin; floor[k] = s.zmax; any = true; } // open right through: nothing left here
+    else if (top[k] < s.zmax || floor[k] > s.zmin) any = true;
+  }
+  return any ? { top, floor } : null;
+}
+
+// A number for each toolpath array, so a key changes when an operation is generated again.
+const ids = new WeakMap();
+let last = 0;
+const identity = o => { if (!ids.has(o)) ids.set(o, ++last); return ids.get(o); };
+// Everything the carried stock is made from.
+export const carryKey = setups => setups.length ? JSON.stringify(setups.map(su => [su.stock, su.M, su.t, su.ops.map(o => [o.tool, identity(o.moves)])])) : '';
