@@ -98,15 +98,21 @@ app.whenReady().then(async () => {
   await run("q('#simClose')?.click()"); r = await simulate(); console.log(r); assert.match(r.said, /Starting from what Setup 1 left/); await run("click('#simClose')");
 
   step('Loose stock can be left out');
-  await menu('Setup 2'); await run("window.seen = []; q('#sOnly').click()"); await until("window.seen.some(t => /Nothing is loose|Left out the loose stock/.test(t))", 'loose stock'); await settle(2500);
+  await menu('Setup 2'); await run("window.seen = []; q('#sOnly').click()"); await until("window.seen.some(t => /Nothing is loose|Left out the tabs and loose stock/.test(t))", 'loose stock'); await settle(2500);
   let last = (await run('window.seen')).join(' | '); console.log(last.slice(-300)); assert.match(last, /Nothing is loose/, 'the 9 mm web still holds it'); assert.equal((await setups())[1].stock.only, undefined);
   await menu('Setup 1'); await field('#sH', '17'); await settle(400); await field('#sTop', '1'); await settle(400); await instant(); // 1 mm left below, cut right through next
   await run(`(() => { const o = [...document.querySelectorAll('#tree .nm, #tree .op')].find(e => /Cut out/.test(e.textContent)); o.click(); })()`); await settle(500);
   await run("[...document.querySelectorAll('.tab')].find(t => t.dataset.t === 'Heights')?.click()"); await settle(300);
   await run(`(() => { const l = [...document.querySelectorAll('.props-body label')].find(e => /^Bottom/.test(e.textContent)); const i = l.nextElementSibling.querySelector('input') || l.nextElementSibling; i.value = '-1.5'; i.dispatchEvent(new Event('change', { bubbles: true })); })()`); await settle(9000);
-  await menu('Setup 2'); await settle(1500); await run("window.seen = []; q('#sOnly').click()"); await until("window.seen.some(t => /Nothing is loose|Left out the loose stock/.test(t))", 'loose stock'); await settle(3000);
+  const cut = (await setups())[0].ops.find(o => /Cut out/.test(o.name)); console.log('tabs in setup 1:', cut?.params.tabs, cut?.params.tabCount, cut?.params.tabHeight); assert.equal(cut?.params.tabs, true, 'tabs hold the part in setup 1');
+  await menu('Setup 2'); await settle(1500); await run("window.seen = []; q('#sOnly').click()"); await until("window.seen.some(t => /Nothing is loose|Left out the tabs and loose stock/.test(t))", 'loose stock'); await settle(3000);
   su = (await setups())[1]; console.log(await run('window.seen'), JSON.stringify(su.stock)); assert.equal(su.stock.only, true); assert.deepEqual(su.stock.fixed.slice(0, 2), [60, 40], 'only the part is left, to size'); await shot('6-only-part');
   await run("q('#sOnly').click()"); await settle(1500); assert.deepEqual((await setups())[1].stock.fixed, [120, 80, 17], 'and back');
+
+  step('Each setup has its own program name, and the preview is there right away');
+  const programs = [];
+  for (const n of ['Setup 1', 'Setup 2']) { await menu(n); await run("click('#quickPost')"); await until("/G5[45]/.test(q('#pPrev')?.innerText || '')", 'preview'); programs.push(await run("q('#pName').placeholder")); { const c = await run("q('#pCheck').innerText"); assert.match(c, /Looks good|⚠/); assert.doesNotMatch(c, /✗/); } await run("click('#mClose')"); }
+  console.log(programs); assert.notEqual(programs[0], programs[1]); assert.match(programs[1], /Setup 2$/);
 
   step('Flip with pins, checked first, and without');
   await toSetup('Setup 1'); await button('Add flipped setup'); await until("q('#fPins')", 'flip dialog'); assert.equal(await run("q('#fPins').checked"), false, 'pins are optional'); assert.equal(await run("q('#fOk').disabled"), false);

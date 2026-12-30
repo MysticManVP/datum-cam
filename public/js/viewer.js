@@ -72,6 +72,7 @@ export class Viewer {
     this.wcs = this.makeTriad(20); this.setupGroup.add(this.wcs);
     this.paths = new Map();
     this.pickCb = null;
+    this.onView = null; // called after each frame drawn
 
     this.toolObj = new THREE.Group(); this.toolObj.visible = false; this.setupGroup.add(this.toolObj);
 
@@ -122,6 +123,7 @@ export class Viewer {
     this._dirty = false; this._drawnAt = now; this._timing = 3; this._cost = 0;
     this._setLevel(want);
     this.draw();
+    this.onView?.(this.camera); // for the view cube: nothing extra runs while nothing is drawn
   }
   // More than a hair since the last frame drawn (the view glides to a stop, and the end of that is too small to see).
   _cameraMoved() {
@@ -401,8 +403,8 @@ export class Viewer {
     for (const b of boxes || []) {
       const s = [b.xmax - b.xmin, b.ymax - b.ymin, Math.max(0.5, b.ztop - b.zbot)];
       const geo = new THREE.BoxGeometry(...s);
-      const color = b.kind === 'keep-out' ? 0xff453a : 0xff9f0a;
-      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, transparent: true, opacity: b.kind === 'keep-out' ? 0.18 : 0.55, depthWrite: false }));
+      const color = b.kind === 'keep-out' ? 0xff453a : b.kind === 'vise' ? 0x7d8794 : b.kind === 'vise-body' ? 0x9aa3af : 0xff9f0a;
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, transparent: true, opacity: b.kind === 'keep-out' ? 0.18 : b.kind === 'vise-body' ? 0.25 : 0.55, depthWrite: false }));
       const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color }));
       const box = new THREE.Group(); box.add(m, e);
       box.position.set((b.xmin + b.xmax) / 2, (b.ymin + b.ymax) / 2, (b.zbot + b.ztop) / 2);
@@ -553,6 +555,19 @@ export class Viewer {
     }
     this.camera.position.copy(saved.pos); this.controls.target.copy(saved.tgt); this.camera.up.copy(saved.up); this.controls.update();
     return out;
+  }
+
+  // A picture for paper: the stock with the part in it and the clamps, on white, without the machine and the toolpaths
+  picture(w = 900, h = 640) {
+    const hide = [this.machineGroup, this.pathGroup, this.simMesh, this.grid, this.toolObj].filter(o => o?.visible), saved = { pos: this.camera.position.clone(), tgt: this.controls.target.clone(), up: this.camera.up.clone(), back: this.scene.background };
+    this._setLevel(0); for (const o of hide) o.visible = false;
+    const box = new THREE.Box3(); for (const o of [this.partMesh, this.stockObj, this.fixtureGroup]) if (o) box.expandByObject(o);
+    this.scene.background = new THREE.Color(0xffffff); this.fit(new THREE.Vector3(0.8, -1.2, 0.95), box.isEmpty() ? undefined : box); this.renderer.render(this.scene, this.camera); // (without the soft shadows, which turn the white grey)
+    const canvas = this.renderer.domElement, c = document.createElement('canvas'), k = Math.min(canvas.width / w, canvas.height / h), cw = w * k, ch = h * k; c.width = w; c.height = h;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); ctx.drawImage(canvas, (canvas.width - cw) / 2, (canvas.height - ch) / 2, cw, ch, 0, 0, w, h);
+    for (const o of hide) o.visible = true; this.scene.background = saved.back;
+    this.camera.position.copy(saved.pos); this.controls.target.copy(saved.tgt); this.camera.up.copy(saved.up); this.controls.update(); this.invalidate();
+    return c.toDataURL('image/jpeg', 0.88);
   }
 
   // ---------------- picking

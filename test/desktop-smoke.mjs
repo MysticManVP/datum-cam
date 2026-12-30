@@ -1,4 +1,4 @@
-// Desktop workflow test for the job tools: Job review, undo / redo, search, GPU replay, Optimize,
+// Desktop workflow test for the job tools: Job review, undo / redo, search, Optimize,
 // Compare AI plans, Test repairs and the Add Machine wizard. Runs the real app in a hidden Electron window with a throwaway profile.
 // AI answers are faked inside the page, so no AI account is used.
 // Run: npm run test:desktop
@@ -56,16 +56,6 @@ app.whenReady().then(async () => {
   assert.equal(await run('opCount()'), 1);
   assert.equal(await run("q('#undoJob').disabled"), false, 'undo available');
   assert.match(await run("q('#jobMeter').innerText"), /JOB MONITOR/);
-
-  step('GPU replay');
-  await run("click('#replayBtn')");
-  await until("q('.stock-film canvas')", 'replay dialog');
-  assert.ok(await run("q('.stock-film canvas').width > 100"));
-  const cut = await run(`(() => { const gl = q('.stock-film canvas').getContext('webgl2'), v = new Uint8Array(4);
-    gl.readPixels(gl.drawingBufferWidth / 2, gl.drawingBufferHeight / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, v); return [...v]; })()`);
-  assert.ok(cut[1] > 125, `replay shows cut (teal) stock in the middle, got ${cut}`);
-  await run("q('.stock-film input').value = 4000; q('.stock-film input').dispatchEvent(new Event('input')); click('.stock-film header button')");
-  await until("!q('.stock-film')", 'replay closed');
 
   step('Search');
   await run("click('#quickFind')");

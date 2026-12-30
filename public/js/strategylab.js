@@ -69,7 +69,7 @@ function identity(obj) {
 export function revision(state, ops) {
   const setup = state.setups?.find(s => s.id === state.activeSetup);
   return JSON.stringify([identity(state.part?.raw), state.part?.rotation, state.part?.units, state.part?.upAxis,
-    state.activeSetup, setup?.workOffset, state.stock, state.material, state.fixtures, state.placement, state.machine, state.tools,
+    state.activeSetup, setup?.workOffset, setup?.vise, state.stock, state.material, state.fixtures, state.placement, state.machine, state.tools,
     state.settings?.fixtureClearance, ops.map(o => [o.id, o.type, o.params, o.feeds, o.toolId, o.status, identity(o.moves)])]);
 }
 

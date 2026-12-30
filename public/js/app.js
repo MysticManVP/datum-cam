@@ -16,15 +16,14 @@ import { ProjectPanel, cleanIndex, isOpen, drawThumb } from './projectpanel.js';
 import { LoadGraph, loadSeries } from './loadgraph.js';
 import { checkParams, checkFeeds, checkSetup, opChanges, looksLikeChange, secondTry } from './aiedits.js';
 import { wantsNewTool, toolRows, toolsToAdd, TOOL_FIELDS } from './toolimport.js';
-import { checkPart, shopping, VERDICTS } from './partcheck.js';
+import { checkPart, shopping, VERDICTS, holeTool } from './partcheck.js';
 import { autoPlan, suggestTools } from './autoplan.js';
 import { SIDES } from './cam/sides.js';
 import { tidyPlan, isWide, cutsOutside } from './plantidy.js';
-import { parseLen, stockAround, turnStock, snapBox, marginsOf, freeRoom, anchorAt, anchorOf, placeFixture, viseJaws, PRESETS } from './setupgeo.js';
+import { parseLen, stockAround, turnStock, snapBox, marginsOf, freeRoom, anchorAt, anchorOf, placeFixture, PRESETS } from './setupgeo.js';
 import { SetupEditor } from './setupedit.js';
 import { loadNote } from './cam/load.js';
 import * as learn from './learn.js';
-import { stockReplay } from './replay.js';
 import { initCliPrompt, updateCliPrompt } from './cliprompt.js';
 import { aiStatus, askAI, streamAI, machinePrompt, machineDescribePrompt, machinePhotoPrompt, machineWizardPrompt, planPrompt, planFixPrompt, chatPrompt, fixPrompt, toolPagePrompt, readToolPage } from './ai.js';
 import { icon } from './icons.js';
@@ -39,6 +38,10 @@ import { buildMachine, normalizeSpec, specFromNumbers, envelopeOf, gantryClearan
 import { buildCadRig, machineNumbers, setTravel, spindleShape, validCadConfig } from './machinecad.js';
 import { openWizard, isWizardFile } from './machinewizard.js';
 import * as postMod from './post.js';
+import { VISES, defaultVise, cleanVise, viseBoxes, viseParts, viseLift, checkVise, viseText } from './vise.js';
+import { missingTools, bestBuy } from './toolhelp.js';
+import { setupSheetHtml, sheetLength } from './setupsheet.js';
+import { ViewCube } from './viewcube.js';
 import { perTool, operationFiles, runSheet, slug, toolSlug } from './fileset.js';
 import { TEMPLATE_FORMAT, findMatchingTool, resetPartParams, makeTemplate, validateTemplate } from './templates.js';
 import { sliceAbove, offsetRegion, outersOnly, toMM, SCALE as SLICE_SCALE } from './cam/slice.js';
@@ -71,7 +74,7 @@ const state = {
   ops: [],
   selected: 'setup',
   chat: [],
-  post: { post: 'grbl', units: 'mm', programName: 'part', programNumber: 1001, arcs: true },
+  post: { post: 'grbl', units: 'mm', programNumber: 1001, arcs: true },
   summary: null,
   view: { machine: true, part: true, stock: true, paths: true },
   models: { claude: '', codex: '', gemini: '' },
@@ -84,6 +87,7 @@ let machineCad = null;   // shapes and part tree of a machine added with the wiz
 let wizard = null;       // the open Add Machine wizard
 
 const viewer = new Viewer($('#viewport'));
+new ViewCube(viewer, $('#cubeSpot'));
 const markers = new THREE.Group(); viewer.setupGroup.add(markers);
 queueMicrotask(() => { setupEdit = new SetupEditor({
   viewer, stock: () => state.stock, bounds: () => state.part?.bounds || null, fixtures: () => state.fixtures || (state.fixtures = []), gap: () => Number(state.settings.edgeGap ?? 5),
@@ -97,11 +101,12 @@ queueMicrotask(() => { setupEdit = new SetupEditor({
 // ------------------------------------------------------------------ worker pool
 // Several toolpath workers run in parallel; worker 0 also keeps the "remaining stock" map.
 const POOL_SIZE = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+let stockLog = null; // what is in the remaining-stock map on worker 0 right now: { key, cuts: [{ moves, tool }] }, see prepareStock
 const pool = []; let reqId = 0; const pending = new Map();
 function makeWorker(i) {
   const w = new Worker('/js/cam/worker.js', { type: 'module' });
   w.onmessage = e => { const p = pending.get(e.data.id); if (!p) return; pending.delete(e.data.id); pool[i].busy--; e.data.ok ? p.resolve(e.data) : p.reject(new Error(e.data.error)); };
-  pool[i] = { w, version: -1, busy: 0 };
+  pool[i] = { w, version: -1, busy: 0 }; if (!i) stockLog = null;
 }
 for (let i = 0; i < POOL_SIZE; i++) makeWorker(i);
 // Stop whatever toolpaths are being computed right now (used by Cancel).
@@ -184,7 +189,7 @@ function placementOf() {
 function machineOffset() {
   const s = stockBox() || { xmin: 0, ymin: 0, zmin: 0 };
   const e = state.machine.envelope, p = placementOf();
-  return new THREE.Vector3(s.xmin - (e.min[0] + +p[0]), s.ymin - (e.min[1] + +p[1]), s.zmin - +state.machine.tableZ);
+  return new THREE.Vector3(s.xmin - (e.min[0] + +p[0]), s.ymin - (e.min[1] + +p[1]), s.zmin - viseLift(activeSetup()?.vise) - +state.machine.tableZ); // (a vise lifts the stock off the table)
 }
 
 // Highest tool-tip Z the machine can reach, in part coordinates.
@@ -238,7 +243,7 @@ function serializeProject() {
     part: state.part ? { name: state.part.name, units: state.part.units, upAxis: state.part.upAxis, rotation: state.part.rotation } : null,
     // top-level stock/fixtures/placement/ops/part.rotation above always mirror the active setup (older versions read those)
     activeSetup: state.activeSetup,
-    setups: state.setups.map(su => ({ id: su.id, name: su.name, workOffset: su.workOffset, flipped: !!su.flipped, rotation: su.rotation, stock: su.stock, fixtures: su.fixtures, placement: su.placement, selected: su.selected, side: su.side || null, coolant: su.coolant || null, ops: (su.liveOps || su.ops || []).map(serializeOp) })),
+    setups: state.setups.map(su => ({ id: su.id, name: su.name, workOffset: su.workOffset, flipped: !!su.flipped, rotation: su.rotation, stock: su.stock, fixtures: su.fixtures, placement: su.placement, selected: su.selected, side: su.side || null, coolant: su.coolant || null, program: su.program || '', held: !!su.held, vise: su.vise || null, ops: (su.liveOps || su.ops || []).map(serializeOp) })),
   };
 }
 function persist() {
@@ -337,7 +342,7 @@ async function switchProject(id) {
   renderProjectTabs(); renderChatLog();
   refreshScene(); select(opById(state.selected) ? state.selected : 'setup');
   viewer.fit(new THREE.Vector3(1, -1.2, 0.9));
-  if (regenerate) ensureEarlier().then(freshPiece).then(() => { if (projects.active === id) for (const op of state.ops) if (!op.moves) generateOp(op, { noFix: true }); }); // quiet regenerate of saved work
+  if (regenerate) ensureEarlier().then(freshPiece).then(() => { if (projects.active === id) generateOps(state.ops.filter(op => !op.moves), { noFix: true }); }); // quiet regenerate of saved work
   persist();
 }
 
@@ -527,7 +532,7 @@ function ensureEarlier() {
         if (projects.active !== pid) return;
         busy(`Working out what ${su.name} cuts…`);
         await switchSetup(su.id, { regen: false });
-        for (const op of state.ops.filter(lacks)) { if (projects.active !== pid) return; await generateOp(op, { noFix: true }); }
+        await generateOps(state.ops.filter(lacks), { noFix: true });
       }
     } finally { busy(null); if (projects.active === pid && state.setups.some(s => s.id === origin)) await switchSetup(origin, { regen: false }); earlierRun = null; }
   })();
@@ -558,12 +563,12 @@ async function switchSetup(id, { regen = true } = {}) {
   if (!regen) return;
   await ensureEarlier(); if (state.activeSetup !== id) return;
   await freshPiece(); if (state.activeSetup !== id) return;
-  for (const op of state.ops) if (op.status === 'pending' && !op.moves) generateOp(op, { noFix: true });
+  generateOps(state.ops.filter(op => op.status === 'pending' && !op.moves), { noFix: true });
 }
 function addSetup({ flipped = false, rotation, stock, fixtures, name } = {}) {
   snapshotActive();
   const cur = activeSetup();
-  const su = { id: uid(), name: name || nextSetupName(), workOffset: nextWorkOffset(), flipped, rotation: rotation || [...(state.part?.rotation || cur?.rotation || [0, 0, 0])],
+  const su = { id: uid(), name: name || nextSetupName(), workOffset: nextWorkOffset(), flipped, vise: flipped ? null : structuredClone(cur?.vise || null), rotation: rotation || [...(state.part?.rotation || cur?.rotation || [0, 0, 0])],
     stock: { ...(stock || structuredClone(state.stock)), same: true, only: undefined, piece: undefined }, fixtures: fixtures || structuredClone(state.fixtures || []), placement: Array.isArray(state.placement) ? [...state.placement] : null, coolant: cur?.coolant || null, selected: 'setup', ops: [], liveOps: [] };
   state.setups.push(su);
   return su;
@@ -594,7 +599,8 @@ function allSetupsTime() {
   return { per, seconds: per.reduce((a, x) => a + (x.seconds || 0), 0), any: per.some(x => x.seconds != null) };
 }
 // Switches through every setup (generating whatever is pending) and collects what the post processor needs; then returns to the original setup.
-async function gatherSetups() {
+// each: also called for every setup while it is the active one; its answer is `more`
+async function gatherSetups(each) {
   const origin = state.activeSetup, out = [];
   try {
     for (const [i, su] of state.setups.entries()) {
@@ -605,7 +611,7 @@ async function gatherSetups() {
       const sb = stockBox();
       let entries;
       try { entries = completeEntries(ops); } catch (e) { throw new Error(`${su.name}: ${e.message}`); }
-      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries });
+      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries, ...(each ? { more: await each(entries, i) } : {}) });
     }
   } finally { busy(null); await switchSetup(origin, { regen: false }); }
   return out;
@@ -839,7 +845,7 @@ function renderTree() {
   state.ops.forEach((op, i) => {
     const tool = toolById(op.toolId);
     const st = op.status === 'ok' ? (!op.moves?.length ? 'err' : op.warnings?.length ? 'warn' : 'ok') : (op.status === 'running' || op.status === 'fixing') ? 'run' : op.status === 'error' ? 'err' : '';
-    const n = node(`<i class="state ${st}"></i>${icon(OPS[op.type]?.icon, 16, 'type')}<span class="nm">${esc(op.name)}</span><span class="meta">${toolless(op) ? '' : 'T' + esc(tool?.number ?? '?')}</span>
+    const n = node(`<i class="state ${st}"></i>${icon(OPS[op.type]?.icon, 16, 'type')}<span class="nm" title="${esc(op.name)}">${esc(op.name)}</span><span class="meta">${toolless(op) ? '' : 'T' + esc(tool?.number ?? '?')}</span>
       <span class="acts"><button class="ghost" data-a="eye" title="Show/hide">${icon(op.visible === false ? 'eyeOff' : 'eye', 15)}</button><button class="ghost" data-a="up" title="Move up">${icon('up', 15)}</button><button class="ghost" data-a="down" title="Move down">${icon('down', 15)}</button><button class="ghost" data-a="dup" title="Duplicate">${icon('copy', 15)}</button><button class="ghost" data-a="del" title="Delete">${icon('trash', 15)}</button></span>`,
     1, state.selected === op.id, () => select(op.id), 'op');
     n.querySelectorAll('[data-a]').forEach(b => b.onclick = e => {
@@ -1017,7 +1023,7 @@ const stockSection = () => {
       <div class="stat"><span>Block</span><span>${posFmt(sb.xmax - sb.xmin)} × ${posFmt(sb.ymax - sb.ymin)} × ${posFmt(sb.zmax - sb.zmin)} mm</span></div>
       <div class="stat"><span>Above / below the part</span><span>${posFmt(s.top)} / ${posFmt(below)} mm</span></div>
       ${done && done.top < s.top - 0.05 ? `<p class="warn-line">The top here is already cut ${posFmt(s.top - done.top)} mm lower than the block was. Z zero at the top means the block’s original top, so use a zero point at the bottom instead.</p>` : ''}
-      <label class="only-piece"><input type="checkbox" id="sOnly" ${s.only ? 'checked' : ''} /><span><b>Leave out loose stock</b><small>For when the part is cut out of a bigger piece. Shows only the part and what is still attached to it. Tabs count as cut. Nothing extra is machined, so take the loose stock off the machine yourself first.</small></span></label>
+      <label class="only-piece"><input type="checkbox" id="sOnly" ${s.only ? 'checked' : ''} /><span><b>I removed the tabs and loose stock</b><small>For when the part was cut out of a bigger piece. Leaves just the part and anything still attached to it. This only changes the picture and the toolpaths: cut the tabs and take the loose stock off the machine yourself.</small></span></label>
       <button class="ghost link" id="sOwn">Use different stock for this setup</button></div>`;
   }
   return `<div class="box"><h4>2 · STOCK</h4>${material}
@@ -1033,14 +1039,34 @@ const stockSection = () => {
       <div class="row-btns"><button id="partDrag" class="${setupEdit?.partMode ? 'primary' : ''}" aria-pressed="${!!setupEdit?.partMode}">${icon('pick', 14)}Drag in 3D</button></div>` : ''}
     ${thk}<p class="bad-txt fit-note" id="fitNote" ${note ? '' : 'hidden'}>${esc(note)}</p></div>`;
 };
+// The vise of this setup: which one, how it grips, and whether that works
+const VISE_FIELDS = [['grip', 'Holds the stock', 'mm of its height'], ['shift', 'Moved along the jaws', '0 = in the middle'], ['base', 'Table to vise bed', 'measure your vise']], VISE_SIZE = [['jawWidth', 'Jaw width'], ['jawHeight', 'Jaw height'], ['jawDepth', 'Jaw thickness'], ['opening', 'Opens up to']];
+function viseState() {
+  const v = activeSetup()?.vise, sb = v && stockBox(), b = state.part?.bounds; if (!sb || !b) return null;
+  const cutter = cutterNow(), room = cutter + (Number(state.settings.fixtureClearance) || 3), m = stockMargins(), sides = v.axis === 'x' ? [m.left, m.right] : [m.front, m.back];
+  // stock has to come off beside the part, close enough to a jaw for the cutter to get there
+  const near = !leftNow()?.outside && sides.some(d => d > 0.05 && d < room);
+  return checkVise(v, { stock: sb, part: b, lowestSideCut: near ? b.zmin : null, throughBottom: (state.summary?.holes || []).some(h => h.through) && state.ops.some(o => (o.type === 'drill' ? b.zmin - sb.zmin < 2 : ['bore', 'circular'].includes(o.type) && b.zmin - sb.zmin < 0.3) && !o.params?.spotOnly), cutter });
+}
+function viseCard() {
+  const v = activeSetup()?.vise; if (!v) return '';
+  const st = viseState(), field = ([k, t, h]) => `<label>${t}${h ? `<small>${h}</small>` : ''}</label><div class="unit"><input data-vise="${k}" value="${esc(posFmt(+v[k]))}" /><span>mm</span></div>`;
+  return `<div class="fx-card sel"><div class="fx-top"><i class="fx-dot vise"></i><b style="flex:1">Vise</b><button class="ghost" id="viseDel" title="Remove the vise">${icon('trash', 14)}</button></div>
+    <div class="fields" style="padding:6px 0 0"><select data-vise="size" aria-label="Which vise" style="grid-column:1/-1">${Object.entries(VISES).map(([k, x]) => `<option value="${k}" ${k === v.size ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}<option value="custom" ${v.size === 'custom' ? 'selected' : ''}>My own sizes</option></select>
+      <label>Jaws press on the</label><select data-vise="axis"><option value="y" ${v.axis === 'y' ? 'selected' : ''}>front and back</option><option value="x" ${v.axis === 'x' ? 'selected' : ''}>left and right</option></select>
+      ${[...VISE_FIELDS, ...(v.size === 'custom' ? VISE_SIZE : [])].map(field).join('')}</div>
+    ${(st?.items || []).map(i => `<div class="chk-line ${i.kind}">${i.kind === 'ok' ? '✓' : i.kind === 'warn' ? '⚠' : '✗'} ${esc(i.text)}</div>`).join('')}</div>`;
+}
 const fixtureSection = () => {
   const list = state.fixtures || [], sel = setupEdit?.sel ?? null, zone = f => f.kind === 'keep-out';
-  return `<div class="box"><h4>5 · CLAMPS AND KEEP-OUT ZONES</h4>
-    <div class="row-btns">${Object.entries(PRESETS).map(([k, p]) => `<button data-add="${k}">${icon('plus', 13)}${p.label}</button>`).join('')}<button data-add="vise">${icon('plus', 13)}Vise</button><button id="fxDraw" class="${setupEdit?.draw ? 'primary' : ''}" title="Then drag a rectangle on the stock in the 3D view">${icon('edit', 13)}Draw keep-out</button></div>
+  return `<div class="box"><h4>5 · VISE, CLAMPS AND KEEP-OUT ZONES</h4>
+    <div class="row-btns">${Object.entries(PRESETS).map(([k, p]) => `<button data-add="${k}">${icon('plus', 13)}${p.label}</button>`).join('')}${activeSetup()?.vise ? '' : `<button data-add="vise">${icon('plus', 13)}Vise</button>`}<button id="fxDraw" class="${setupEdit?.draw ? 'primary' : ''}" title="Then drag a rectangle on the stock in the 3D view">${icon('edit', 13)}Draw keep-out</button></div>
+    ${viseCard()}
     ${list.map((f, i) => { const c = setupEdit?.clash(f); return `<div class="fx-card ${i === sel ? 'sel' : ''} ${f.enabled === false ? 'off' : ''}"><div class="fx-top" data-fxsel="${i}"><i class="fx-dot ${zone(f) ? 'zone' : ''}"></i><input data-fx="${i}" data-k="name" value="${esc(f.name)}" aria-label="Name" />
         <span class="fx-clash ${c ? 'bad-txt' : ''}" data-clash="${i}">${c === 'part' ? 'on the part' : c ? 'in the way' : ''}</span><button class="ghost" data-fxeye="${i}" title="${f.enabled === false ? 'Use it again' : 'Switch it off'}">${icon(f.enabled === false ? 'eyeOff' : 'eye', 14)}</button><button class="ghost" data-fxcopy="${i}" title="Copy (Ctrl + D)">${icon('copy', 14)}</button><button class="ghost" data-fxdel="${i}" title="Remove (Delete)">${icon('trash', 14)}</button></div>
       ${i === sel ? `<div class="dims five">${['x', 'y', 'w', 'l', ...(zone(f) ? [] : ['h'])].map(k => `<label>${{ x: 'X', y: 'Y', w: 'Width', l: 'Depth', h: 'Height' }[k]}<input data-fx="${i}" data-k="${k}" value="${esc(posFmt(+f[k]))}" /></label>`).join('')}</div>
-        <div class="row-btns"><button class="ghost link" data-fxturn="${i}">Turn 90°</button><button class="ghost link" data-fxkind="${i}">Make it a ${zone(f) ? 'clamp' : 'keep-out zone'}</button></div>` : ''}</div>`; }).join('') || '<p class="muted-p" style="margin-top:8px">None yet. Add a clamp and drag it where it really sits: every toolpath stays clear of it.</p>'}
+        <div class="row-btns"><button class="ghost link" data-fxturn="${i}">Turn 90°</button><button class="ghost link" data-fxkind="${i}">Make it a ${zone(f) ? 'clamp' : 'keep-out zone'}</button></div>` : ''}</div>`; }).join('') || (activeSetup()?.vise ? '' : '<p class="muted-p" style="margin-top:8px">None yet. Add a vise, or a clamp and drag it where it really sits: every toolpath stays clear of it.</p>')}
+    <label class="only-piece"><input type="checkbox" id="sHeld" ${activeSetup()?.held ? 'checked' : ''} /><span><b>The part itself is held down</b><small>With tape, glue, screws or vacuum under it. Then you get no warning when it is cut out of the stock.</small></span></label>
     ${list.length ? '<p class="muted-p" style="margin:8px 0 0">Drag them in the 3D view or on the map. Pull the white dots to change the size. Arrow keys move by 1 mm, and Shift gives finer steps.</p>' : ''}</div>`;
 };
 const jobToolsSection = () => {
@@ -1124,9 +1150,9 @@ function renderSetupProps(P) {
     const st = state.stock, su = activeSetup(); st.only = only.checked; if (!st.only) { delete st.only; delete st.piece; syncBlock(); return setupChanged(true); }
     let r = null; busy('Looking for loose stock…');
     try { await ensureEarlier(); if (activeSetup() === su) r = await findPiece(); } catch (e) { console.warn(e); } finally { busy(null); }
-    if (r === 'gone') { toast(`Left out the loose stock. The stock is now ${posFmt(st.fixed[0])} × ${posFmt(st.fixed[1])} × ${posFmt(st.fixed[2])} mm, and the zero point is on that piece`, 'ok'); return setupChanged(true); }
+    if (r === 'gone') { toast(`Left out the tabs and loose stock. The stock is now ${posFmt(st.fixed[0])} × ${posFmt(st.fixed[1])} × ${posFmt(st.fixed[2])} mm, and the zero point is on that piece`, 'ok'); return setupChanged(true); }
     delete st.only; delete st.piece; syncBlock(); refreshScene(); renderProps();
-    toast(r ? 'Nothing is loose: the part is still attached to the rest of the block. Cut it out in the setup before, then try again' : 'The setups before this one have no toolpaths yet, so nothing is loose', 'warn');
+    toast(r ? 'Nothing is loose: more than tabs still holds the part to the block. Cut all the way round it in the setup before, then try again' : 'The setups before this one have no toolpaths yet, so nothing is loose', 'warn');
   }; }
   act('#sOwn', () => { state.stock.same = false; delete state.stock.only; delete state.stock.piece; setupChanged(); });
   { const more = P.querySelector('details.more'); if (more) more.ontoggle = () => { state._setupMore = more.open; }; }
@@ -1138,6 +1164,15 @@ function renderSetupProps(P) {
   P.querySelectorAll('[data-fxeye]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxeye]; f.enabled = f.enabled === false; fixturesChanged(true); });
   P.querySelectorAll('[data-fxcopy]').forEach(x => x.onclick = () => setupEdit.copy(+x.dataset.fxcopy));
   P.querySelectorAll('[data-fxturn]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxturn], cx = +f.x + f.w / 2, cy = +f.y + f.l / 2; [f.w, f.l] = [f.l, f.w]; f.x = +(cx - f.w / 2).toFixed(2); f.y = +(cy - f.l / 2).toFixed(2); fixturesChanged(true); });
+  P.querySelector('#viseDel')?.addEventListener('click', () => { activeSetup().vise = null; fixturesChanged(true); });
+  P.querySelectorAll('[data-vise]').forEach(el => el.onchange = () => {
+    const v = activeSetup().vise, k = el.dataset.vise; if (!v) return;
+    if (k === 'size') { const { label, ...dims } = VISES[el.value] || {}; Object.assign(v, dims, { size: el.value }); }
+    else if (k === 'axis') v.axis = el.value;
+    else { const n = Number(String(el.value).replace(',', '.')); if (!Number.isFinite(n)) return renderProps(); v[k] = n; }
+    activeSetup().vise = cleanVise(v) || v; fixturesChanged(true);
+  });
+  P.querySelector('#sHeld')?.addEventListener('change', e => setHeld(e.target.checked));
   P.querySelectorAll('[data-fxkind]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxkind]; f.kind = f.kind === 'keep-out' ? 'clamp' : 'keep-out'; if (f.kind === 'clamp' && !(f.h > 0)) f.h = 12; fixturesChanged(true); });
   on('#sWcs', v => { s.wcs = v; });
   bindOriginToggle(P, renderProps);
@@ -1279,8 +1314,8 @@ function addFixture(preset = 'toe') {
   state.fixtures = state.fixtures || [];
   if (preset === 'clamp') preset = 'toe';
   const sb = stockBox(), o = { b: state.part.bounds, box: sb, others: state.fixtures, cutter: cutterNow(), clearance: Number(state.settings.fixtureClearance) || 3 };
-  if (preset === 'vise') for (const j of viseJaws(sb, { width: Math.min(120, Math.round(sb.xmax - sb.xmin)) })) state.fixtures.push({ kind: 'clamp', name: newName('clamp').replace('Clamp', 'Jaw'), ...j });
-  else if (preset === 'keep-out') state.fixtures.push({ kind: 'keep-out', name: newName('keep-out'), ...placeFixture('toe', o), h: 0 });
+  if (preset === 'vise') { activeSetup().vise = defaultVise(sb, state.part.bounds); select('setup'); return fixturesChanged(true); }
+  if (preset === 'keep-out') state.fixtures.push({ kind: 'keep-out', name: newName('keep-out'), ...placeFixture('toe', o), h: 0 });
   else state.fixtures.push({ kind: 'clamp', name: newName('clamp'), ...placeFixture(preset, o) });
   select('setup'); setupEdit.sel = state.fixtures.length - 1;
   fixturesChanged(true);
@@ -1333,7 +1368,7 @@ function refreshScene() {
   const sb = stockBox(); showStill();
   viewer.setStock(sb, state.view.stock && !sim); // the sim mesh replaces the stock box while simulating (no coplanar see-through fill)
   viewer.setWCS(wcsPoint());
-  viewer.setFixtures(fixtureBoxes()); setupEdit?.show();
+  viewer.setFixtures([...fixtureBoxes(), ...(stockBox() ? viseParts(activeSetup()?.vise, stockBox()) : [])]); setupEdit?.show();
   viewer.setMachineOffset(machineOffset());
   viewer.setMachineVisible(state.view.machine);
   const env = state.machine.envelope, bed = Number(state.machine.tableZ) || 0; // the work area is drawn down to the bed: the tool may reach lower, but not usefully
@@ -1517,6 +1552,21 @@ function generateOp(op, opts) {
   genChain = genChain.then(() => doGenerate(op, opts)).catch(() => {});
   return genChain;
 }
+// Several operations at once: the other workers already work out the toolpaths that are still waiting for their turn. Worker 0
+// then goes through them in order, for everything that depends on the stock (doGenerate picks up what is ready).
+const ahead = new Map(); // operation -> { key, run }
+function generateOps(ops, opts) {
+  ahead.clear();
+  const list = ops.filter(o => !toolless(o) && !o.params?.restOnly && toolById(o.toolId)).slice(1), go = async wi => {
+    for (let op; (op = list.shift());) {
+      if (!state.ops.includes(op) || op.status === 'running' || op.moves) continue;
+      const req = genRequest(op, toolById(op.toolId)), run = ensureModel(wi).then(() => workOn(wi, 'generate', req)); run.catch(() => {});
+      ahead.set(op, { key: JSON.stringify([modelVersion, req]), run }); await run.catch(() => {});
+    }
+  };
+  if (state.part) for (let wi = 1; wi < pool.length; wi++) go(wi);
+  return Promise.all(ops.map(o => generateOp(o, opts)));
+}
 // operations that need no tool (G-code / Pause): they cut nothing and always count as generated
 const toolless = op => !(OPS[op?.type]?.tools?.length);
 const failed = op => !toolless(op) && (op.status === 'error' || (op.status === 'ok' && !op.moves?.length && !op.already));
@@ -1544,10 +1594,10 @@ const needsStock = op => seesStock(op) || trimFor(op) || !!op.params?.restOnly |
 // Clamps / keep-out zones as boxes in part coordinates (positions are entered from the stock's front-left corner).
 function fixtureBoxes() {
   const sb = stockBox(); if (!sb) return [];
-  return (state.fixtures || []).filter(f => f.enabled !== false).map(f => ({
+  return [...viseBoxes(activeSetup()?.vise, sb), ...(state.fixtures || []).filter(f => f.enabled !== false).map(f => ({
     xmin: sb.xmin + +f.x, ymin: sb.ymin + +f.y, xmax: sb.xmin + +f.x + +f.w, ymax: sb.ymin + +f.y + +f.l,
     ztop: f.kind === 'keep-out' ? sb.zmax + 0.5 : sb.zmax + +f.h, zbot: f.kind === 'keep-out' ? sb.zmin : sb.zmax, kind: f.kind, name: f.name,
-  }));
+  }))];
 }
 function genRequest(op, tool) {
   return {
@@ -1598,11 +1648,19 @@ const ROUGH_TYPES = new Set(['adaptive', 'adaptive2d', 'pocket', 'pocket2d', 'sl
 // A question to worker 0 about the stock the earlier setups left. Their toolpaths are only sent when it doesn't know them yet.
 async function askStock(cmd) {
   await ensureModel(0);
-  const c = carried(), stock = stockBox(); if (!c.setups.length) return workOn(0, cmd, { stock });
-  const carryKey = JSON.stringify([stock, c.key]), r = await workOn(0, cmd, { stock, carryKey });
-  return r.need ? workOn(0, cmd, { stock, carryKey, carry: c.setups }) : r;
+  const c = carried(), stock = stockBox(), note = () => { if (cmd === 'stockReset') stockLog = { key: stockKey(), cuts: [] }; };
+  note(); if (!c.setups.length) return workOn(0, cmd, { stock });
+  const carryKey = JSON.stringify([stock, c.key]), r = await workOn(0, cmd, { stock, carryKey }); if (!r.need) return r;
+  note(); return workOn(0, cmd, { stock, carryKey, carry: c.setups });
 }
 const resetStock = () => askStock('stockReset');
+const stockKey = () => JSON.stringify([modelVersion, stockBox(), carried().key]);
+// Cuts an operation out of the remaining-stock map, and notes it down. (The note is made when the message goes out, so it is in
+// the same order as the worker does things. Its moves are filled in from the answer: they can differ from the ones sent.)
+async function cutStock(data) {
+  const cut = { moves: null, tool: JSON.stringify(data.tool) }; stockLog?.cuts.push(cut);
+  const t = await workOn(0, 'stockApply', data); cut.moves = data.trim || data.ramp || data.load ? t.moves : data.moves; return t;
+}
 // What is still to be cut from this side after the setups before (lefttocut.js); null in the first setup or when nothing is known
 let leftAt = { key: '', left: null };
 const leftNow = () => leftAt.left && leftAt.key === madeFrom() ? leftAt.left : null;
@@ -1628,18 +1686,19 @@ function planSide() {
 }
 // Replays the operations before `op` into the remaining-stock map on worker 0.
 async function prepareStock(op) {
-  await resetStock();
-  for (const p of state.ops) {
-    if (p === op) break;
-    if (p.status === 'ok' && p.moves?.length && p.visible !== false) await workOn(0, 'stockApply', { moves: p.moves, tool: toolById(p.toolId), trim: false });
-  }
+  const before = state.ops.slice(0, state.ops.indexOf(op)).filter(p => p.status === 'ok' && p.moves?.length && p.visible !== false);
+  // already in there, from working out the operations before this one: only the ones that are missing
+  const had = stockLog?.key === stockKey() ? stockLog.cuts : null;
+  const from = had && had.length <= before.length && had.every((c, i) => c.moves === before[i].moves && c.tool === JSON.stringify(toolById(before[i].toolId))) ? had.length : 0;
+  if (!from) await resetStock();
+  for (const p of before.slice(from)) await cutStock({ moves: p.moves, tool: toolById(p.toolId), trim: false });
 }
 async function finishWithStock(op, tool, req, raw) {
   let r = raw;
   if (op.params?.restOnly) r = await workOn(0, 'generate', { ...req, useRemain: true });
   else if (seesStock(op)) r = await workOn(0, 'generate', { ...req, seeStock: true });
   refreshFeeds(op, r); // before the load is worked out, which depends on them
-  const t = await workOn(0, 'stockApply', { moves: r.moves, tool, trim: trimFor(op), ramp: rampFor(op), load: loadFor(op) });
+  const t = await cutStock({ moves: r.moves, tool, trim: trimFor(op), ramp: rampFor(op), load: loadFor(op) });
   r = { ...r, moves: t.moves, caps: t.caps, load: t.load, trace: t.trace, ...(trimFor(op) ? { trim: { saved: t.saved, runs: t.removedRuns } } : {}) };
   if (t.skipped) r.warnings = [...(r.warnings || []), `${t.skipped} spot(s) are too narrow to ramp into, so the cutter stays on top of them. Drill them first, or use a smaller cutter.`];
   // does this operation cut away tabs an earlier one left?
@@ -1693,7 +1752,9 @@ async function doGenerate(op, { noFix = false } = {}) {
     op.feeds = feeds;
     const req = genRequest(op, tool);
     let r = null;
-    if (!op.params?.restOnly) { const wi = pickWorker(); await ensureModel(wi); r = await workOn(wi, 'generate', req); }
+    const early = ahead.get(op); ahead.delete(op);
+    if (early?.key === JSON.stringify([modelVersion, req])) r = await early.run;
+    else if (!op.params?.restOnly) { const wi = pickWorker(); await ensureModel(wi); r = await workOn(wi, 'generate', req); }
     if (needsStock(op)) { await prepareStock(op); r = await finishWithStock(op, tool, req, r); }
     applyResult(op, r, fw);
     status(`${op.name}: ${op.stats.moves.toLocaleString()} moves, ${fmtTime(op.stats.seconds)}`);
@@ -1901,13 +1962,24 @@ function carried() {
   return { setups, key: carryKey(setups), note: notes.join('. ') };
 }
 // revision() of this setup's job, plus what it starts from
-const jobStamp = ops => revision(state, ops) + carried().key;
+const jobStamp = ops => revision(state, ops) + carried().key + (activeSetup()?.held ? 'held' : '');
 
 function simJob(list, extra = {}) {
-  const entry = o => ({ op: { id: o.id, type: o.type, name: o.name }, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds });
+  const entry = o => ({ op: { id: o.id, type: o.type, name: o.name, tabs: !!o.params?.tabs || Number(o.params?.onionSkin) > 0 }, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds });
   const job = { stock: stockBox(), entries: list.map(entry), rapid: state.machine.limits.rapid, fixtures: fixtureBoxes(), spindle: spindleOf(), ...extra }, c = carried();
   if (c.setups.length) Object.assign(job, { carry: c.setups, carryKey: JSON.stringify([job.stock, job.maxCells, c.key]) });
+  if (state.part && !activeSetup()?.held) job.hold = { loops: partShadow(), thin: holdThin() }; // is the part still held? (cam/holding.js)
   return job;
+}
+// The operation in an earlier setup that went round the outside of the part, and whether it left tabs or a skin
+function cutOutBefore() {
+  for (const su of state.setups.slice(0, Math.max(0, setupIndex())).reverse()) { const op = (su.liveOps || su.ops || []).findLast(o => o.type === 'contour2d' && o.visible !== false && !/inner/i.test(o.params?.side || '')); if (op) return { su, op, tabs: !!op.params?.tabs || Number(op.params?.onionSkin) > 0 }; }
+  return null;
+}
+// Up to this thick, what still joins the part to the stock counts as a tab or a skin
+function holdThin() {
+  const at = setupIndex(), cuts = state.setups.slice(0, at + 1).flatMap(su => su.id === state.activeSetup ? state.ops : su.liveOps || su.ops || []).filter(o => o.type === 'contour2d' && o.visible !== false);
+  return Math.max(1, ...cuts.map(o => Math.max(o.params?.tabs ? 0.4 + (Number(o.params.tabHeight) || 0) : 0, Number(o.params?.onionSkin) > 0 ? 0.3 + Number(o.params.onionSkin) : 0)));
 }
 const simList = only => (only ? only.map(opById).filter(Boolean) : state.ops).filter(simUsable);
 const simKey = only => JSON.stringify([only, jobStamp(visibleOps())]);
@@ -2117,7 +2189,7 @@ function saveReport(stamp, r) {
   if (!stamp || stamp !== jobStamp(visibleOps())) return;
   reports.set(state.activeSetup, {
     stamp, timing: r.timing, gouges: r.gouges.size, fixtures: r.clamps.length, holders: r.holder.length, shanks: r.shank.length,
-    wall: r.leftover.walls.maxMm, floor: r.leftover.floors.maxMm, resolution: r.resolution,
+    hold: r.hold ? r.hold.state : '', wall: r.leftover.walls.maxMm, floor: r.leftover.floors.maxMm, resolution: r.resolution,
     findings: [...r.gouges, ...r.clamps, ...r.shank, ...r.holder.map(({ tool, ...h }) => h)].slice(0, 30),
   });
   refreshReview();
@@ -2812,6 +2884,7 @@ function openPlanDialog(compare = false) {
     dlg.querySelector('#aRun').disabled = n === 0; dlg.querySelector('#aRun').title = n ? '' : 'Pick at least one tool';
   };
   list.innerHTML = `<div class="pick-row"><button type="button" class="ghost" data-pick="good">Suggested</button><button type="button" class="ghost" data-pick="all">All</button><button type="button" class="ghost" data-pick="none">None</button></div>${sorted.map(t => `<label class="chk"><input type="checkbox" data-t="${esc(t.id)}" checked /><b>${esc(toolLabel(t))}</b><span>${esc(t.name || '')}</span><i data-why="${esc(t.id)}"></i></label>`).join('')}`;
+  const tabsWere = tabWish();
   const tabsNow = () => ({ on: dlg.querySelector('#aTabs').checked, count: Math.max(1, Math.min(40, Math.round(Number(dlg.querySelector('#aTabN').value) || 4))) });
   const tabNote = draft => { // where they can go, before anything is planned
     const el = dlg.querySelector('#aTabsNote'), on = dlg.querySelector('#aTabs').checked, no = on && (draft?.warnings || []).find(w => w.startsWith('No tabs:')); dlg.querySelector('#aTabN').disabled = !on;
@@ -2837,7 +2910,8 @@ function openPlanDialog(compare = false) {
   dlg.querySelector('#aRun').onclick = () => {
     state.material = dlg.querySelector('#aMat').value;
     const opts = { compare: dlg.querySelector('#aVariants').value === '3', instant: dlg.querySelector('#aVariants').value === '0', all: sideSetups().length > 1 && dlg.querySelector('#aSides').value === 'all', quality: dlg.querySelector('#aQ').value, notes: dlg.querySelector('#aNotes').value, mode: dlg.querySelector('#aRep').value, deburr: dlg.querySelector('#aDeburr').checked, newTools: dlg.querySelector('#aNewTools').checked, tabs: tabsNow() };
-    state.settings.planTabs = opts.tabs;
+    // remembered only when it was changed here: "off" because this block has no room for tabs must not switch them off for the next part
+    if (opts.tabs.on !== tabsWere.on || opts.tabs.count !== tabsWere.count) state.settings.planTabs = opts.tabs;
     { const c = dlg.querySelector('#aCool').value; if (c !== coolantOf()) setCoolant(c === state.machine.coolant ? null : c, opts.all ? sideSetups() : [activeSetup()]); }
     state.rules.tools = mineToo && picked.size < state.tools.length ? [...picked] : null; // kept for the job: fixes and the assistant use only these too
     if (mineToo) opts.toolIds = [...picked]; // (untouched: each side gets the tools that suit it)
@@ -2922,8 +2996,9 @@ async function runPlan({ quality, notes, mode, compare = false, deburr = !!state
     if (panel.cancelled) { restore(); toast('Stopped — your previous operations were put back', 'warn'); return; }
     const idle = state.ops.filter(o => o.already && !mine.has(o.id)); // planned, but an earlier setup already cut it
     if (idle.length) { state.ops = state.ops.filter(o => !idle.includes(o)); for (const o of idle) viewer.removeToolpath(o.id); panel.status(`Left out, already cut in an earlier setup: ${idle.map(o => o.name).join(', ')}`); renderTree(); }
-    if (side?.outside && side.left?.top > 0.05) (plan.warnings = plan.warnings || []).push('Facing this side takes off the last stock that holds the part. After that only the tabs hold it, so clamp or tape down the part itself.');
+    if (side?.outside && side.left?.top > 0.05) (plan.warnings = plan.warnings || []).push(cutOutBefore()?.tabs === false ? `Facing this side takes off the last stock that holds the part, and nothing holds it after that: “${cutOutBefore().op.name}” in ${cutOutBefore().su.name} leaves no tabs. Turn its tabs on, or tape or clamp down the part itself.` : 'Facing this side takes off the last stock that holds the part. After that only the tabs hold it, so clamp or tape down the part itself.');
     before = null; // keep the new plan
+    plan.missing = await missingNow();
     const check = state.settings.autoCheck === false ? null : await checkNewPlan(panel, { mine, quality, notes, deburr, newTools, cache, noAI: instant });
     panel.close();
     if (check?.gone) return; // another project was opened meanwhile
@@ -3212,8 +3287,9 @@ function planCheckHtml(c) {
   if (!c.best) return `<h5>CHECK</h5>${line('warn', c.stopped ? 'The check was stopped before it finished.' : `The plan could not be simulated: ${c.error}`)}`;
   const was = c.first.found.length, now = c.best.found.length, kept = c.rounds.filter(r => r.kept), last = c.rounds.at(-1);
   const many = n => `${n} problem${n === 1 ? '' : 's'}`;
-  const head = !was ? 'Simulated: no problems found.' : !kept.length ? `Simulated: ${many(was)} found.` : !now ? `Simulated: ${many(was)} found and fixed.` : `Simulated: ${many(was)} found, ${many(now)} left after fixing.`;
-  return `<h5>CHECK</h5>${line(now ? 'warn' : 'ok', head)}
+  const loose = c.best.report ? simProblems(c.best.report).find(i => i.hold) : null;
+  const head = !was ? loose ? 'Simulated: the cutting itself is fine.' : 'Simulated: no problems found.' : !kept.length ? `Simulated: ${many(was)} found.` : !now ? `Simulated: ${many(was)} found and fixed.` : `Simulated: ${many(was)} found, ${many(now)} left after fixing.`;
+  return `<h5>CHECK</h5>${line(now ? 'warn' : 'ok', head)}${loose ? line('warn', `${loose.title}. ${loose.text}`) : ''}
     ${kept.map(r => `<div class="ai-card"><p><b>Fixed by the AI:</b> ${esc(r.reply || r.done.join(', '))}</p><p class="muted-p">${esc(r.done.join(' · '))}</p></div>`).join('')}
     ${now ? `<ul class="muted-p" style="padding-left:18px;margin:6px 0">${c.best.found.slice(0, 6).map(i => `<li>${esc(i.name ? `${i.name}: ` : '')}${esc(i.show || i.text)}</li>`).join('')}${now > 6 ? `<li>and ${now - 6} more</li>` : ''}</ul>` : ''}
     ${now && last?.error ? `<p class="muted-p">The AI fix stopped: ${esc(last.error)}</p>` : now && last && !last.kept ? `<p class="muted-p">${last.done.length ? 'The last fix the AI tried was not better, so it was undone.' : `The AI left the rest as it is: ${esc(last.reply)}`}</p>` : ''}
@@ -3345,6 +3421,42 @@ async function smartOrderNow() {
   if (state.ops.some(o => o.status === 'pending' || !o.moves)) generateAll();
 }
 
+// ---- holes that none of the user's tools can make: which tool would (toolhelp.js), added with one click
+async function missingNow() {
+  const c = await partCheck().catch(() => null), done = (leftNow()?.holes || []).filter(h => h.done); if (!c) return [];
+  return missingTools({ holes: c.holes.filter(h => !done.some(d => Math.hypot(d.x - h.x, d.y - h.y) < 0.3)), tools: state.tools, limits: state.machine.limits });
+}
+function toolHelpHtml(missing) {
+  if (!missing?.length) return '';
+  const all = bestBuy(missing, state.tools, state.machine.limits), n = missing.reduce((s, g) => s + g.count, 0);
+  return `<h5>${n} HOLE${n > 1 ? 'S' : ''} YOU HAVE NO TOOL FOR</h5>
+    ${all ? `<div class="plan-op"><div style="flex:1"><b>One tool for ${all.holes === n ? 'all of them' : `${all.holes} of them`}</b><small>${esc(all.detail)}</small></div><button class="primary" data-buy="all">${esc(all.label)}</button></div>` : ''}
+    ${missing.map((g, i) => `<div class="plan-op"><div style="flex:1"><b class="warn-txt">${g.count} × Ø${posFmt(g.diameter)} mm, ${posFmt(g.depth)} mm deep</b><small>${esc(g.why)}${g.options[g.recommended] ? ' ' + esc(g.options[g.recommended].detail) : ' No common tool gets there either: check the hole, or drill it by hand.'}</small></div><div style="display:flex;flex-direction:column;gap:4px">${g.options.map((o, k) => `<button class="${!all && k === g.recommended ? 'primary' : ''}" title="${esc(o.detail)}" data-buy="${i}:${k}">${esc(o.label)}</button>`).join('')}</div></div>`).join('')}
+    <p class="muted-p">This adds the tool to your library and makes the toolpaths for these holes. You still need the real tool: buy it or find it before you cut.</p>`;
+}
+function wireToolHelp(dlg, missing) {
+  if (!missing?.length) return;
+  dlg.querySelectorAll('[data-buy]').forEach(b => b.onclick = async () => {
+    const [i, k] = b.dataset.buy.split(':').map(Number), o = b.dataset.buy === 'all' ? bestBuy(missing, state.tools, state.machine.limits) : missing[i].options[k]; if (!o) return;
+    closeModal(); stopSim();
+    if (o.tool) { const id = addToolsFrom([{ ...o.tool, id: 'new' }]).new, t = toolById(id); toast(`${toolLabel(t)} added to your tools`, 'ok'); }
+    else { const t = toolById(o.toolId); t.stickout = o.stickout; for (const op of state.ops) if (op.toolId === t.id && !toolless(op)) op.status = 'pending'; toast(`Stickout of ${toolLabel(t)} set to ${o.stickout} mm`, 'ok'); }
+    await addHoleOps(missing);
+  });
+}
+// The operations for holes that can be made now (the same choices as the instant plan)
+async function addHoleOps(groups) {
+  const mm = v => +Number(v).toFixed(3); let n = 0;
+  for (const g of groups) {
+    const how = holeTool(g, state.tools.filter(t => !state.machine.limits.maxToolDiameter || t.diameter <= state.machine.limits.maxToolDiameter)); if (!how) continue;
+    const type = how.how === 'drill' ? 'drill' : g.diameter > how.tool.diameter * 2.2 ? 'circular' : 'bore';
+    if (addOp(type, { name: `${type === 'drill' ? 'Drill' : 'Bore'} ${g.count > 1 ? `${g.count} holes` : 'hole'} Ø${posFmt(g.diameter)}`, toolId: how.tool.id, noSelect: true, noGenerate: true, reason: 'These holes were left out until there was a tool for them',
+      params: { holeSelect: 'diameter range', minDia: mm(g.diameter - 0.06), maxDia: mm(g.diameter + 0.06), ...(type === 'drill' ? { cycle: g.depth > g.diameter * 3 ? 'peck' : 'drill' } : {}) } })) n++;
+  }
+  if (!n) return toast('Still no tool that makes these holes. Check its size and length in the tool library', 'warn');
+  if (state.settings.smartOrder !== false) { try { state.orderReasons = applySmartOrder(); } catch (e) { console.warn('smart order failed', e); } }
+  renderTree(); persist(); await generateAll();
+}
 function showPlanResult(plan, total, r, check = null) {
   const ok = state.ops.filter(o => o.status === 'ok' && o.stats);
   const bad = state.ops.filter(failed);
@@ -3357,13 +3469,15 @@ function showPlanResult(plan, total, r, check = null) {
       </div>
       <div class="ai-card"><p><b>Plan (${r.provider === 'instant' ? 'instant, without AI' : AI_NAMES[r.provider] || 'Claude'}):</b> ${esc(brief(plan.summary, 160).short)}</p>${plan.setupNotes || brief(plan.summary, 160).more ? `<details><summary>Before you cut</summary>${brief(plan.summary, 160).more ? `<p>${esc(plan.summary)}</p>` : ''}${plan.setupNotes ? `<p>${esc(plan.setupNotes)}</p>` : ''}</details>` : ''}</div>
       ${planCheckHtml(check)}
+      ${toolHelpHtml(plan.missing)}
       ${(() => { const more = [...(plan.added || []).map(x => cleanName(x, 300)), ...(plan.tidied || []), ...state.ops.filter(o => o._chose).map(o => o._chose)]; return more.length ? `<h5>WHAT THE APP ADDED OR CHANGED</h5><ul class="muted-p" style="padding-left:18px;margin:6px 0">${more.slice(0, 12).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''; })()}
       ${state.orderReasons?.length ? `<h5>ORDER</h5>${reasonsHtml(state.orderReasons)}` : ''}
       <h5>OPERATIONS</h5>${state.ops.map((o, i) => `<div class="plan-op">${icon(OPS[o.type]?.icon || 'cube', 18)}<div style="flex:1"><b>${i + 1}. ${esc(o.name)}</b><small>${esc(toolLabel(toolById(o.toolId)))}</small></div><span class="${failed(o) ? 'bad-txt' : ''}">${o.stats && !failed(o) ? fmtTime(o.stats.seconds) : 'failed'}</span></div>`).join('')}
       <h5>TOOL CHANGES</h5><p class="muted-p">${esc(toolChangeInfo())}</p>
-      ${[...(plan.skipped || []), ...(plan.warnings || [])].map(w => `<div class="warn-line">${icon('warn', 14)}${esc(w)}</div>`).join('')}`,
+      ${[...(plan.skipped || []), ...(plan.warnings || []).filter(w => !(plan.missing?.length && /^Ø[\d.]+ holes are left out/.test(w)) && !(check?.best?.report?.hold && /^Facing this side takes off the last stock/.test(w)))].map(w => `<div class="warn-line">${icon('warn', 14)}${esc(w)}</div>`).join('')}`,
     foot: `<button id="rSim">${icon('simulate', 15)}Simulate all</button><button class="primary" id="rClose">See the result</button>`,
   });
+  wireToolHelp(dlg, plan.missing);
   dlg.querySelector('#rClose').onclick = () => { closeModal(); showResult(); };
   dlg.querySelector('#rSim').onclick = () => { closeModal(); startSim(); };
   if (plan.setupNotes) addChat('ai', `Plan applied. Setup notes: ${plan.setupNotes}`);
@@ -3692,9 +3806,16 @@ function applyActions(actions, { generate = true, allowChamfer = false, allowMac
 
 // ------------------------------------------------------------------ post processor
 // What every program of the open setup is written with, the restart file included.
+// The name of the program, and so of its file: what was typed for this setup, or else the project (or part) and the setup, so
+// that the files of two setups never have the same name.
+function autoProgram() {
+  const job = activeProject()?.name || '', part = (state.part?.name || '').replace(/\.[^.]+$/, '');
+  return [/^(Project \d+)?$/.test(job) && part ? part : job || 'program', state.setups.length > 1 ? activeSetup()?.name : ''].filter(Boolean).join(' ');
+}
+const programName = () => activeSetup()?.program || autoProgram();
 function programOptions() {
   const st = state.settings;
-  return { ...state.post, arcs: state.post.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: programSafeZ(), workOffset: activeSetup()?.workOffset || 'G54',
+  return { ...state.post, programName: programName(), arcs: state.post.arcs !== false, arcTol: 0.005, wcs: wcsPoint(), safeZ: programSafeZ(), workOffset: activeSetup()?.workOffset || 'G54',
     toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange, probe: st.probe, sensor: st.sensor, homed: st.homed !== false, topGap: Number(st.topGap) || 0 };
 }
 function openPostDialog() {
@@ -3706,12 +3827,12 @@ function openPostDialog() {
   const tcOpt = (v, label) => `<option value="${v}" ${st.toolChange === v ? 'selected' : ''}>${label}</option>`;
   const dlg = modal({
     title: 'Post process — save G-code', iconName: 'post',
-    body: `<div class="cols"><div><div class="fields">
+    body: `<div class="cols"><div><div class="fields post-fields">
         ${state.setups.length > 1 ? `<label>Setups</label><select id="pScope"><option value="this">This setup (${esc(setupLabel(activeSetup()))})</option><option value="all">All setups (${state.setups.length})</option></select>
         <label id="pOutL" class="hidden">Output</label><select id="pOut" class="hidden"><option value="files">One file per setup</option><option value="one">One file, pause between setups</option></select>` : ''}
         <label>Post processor</label><select id="pPost">${Object.entries(POSTS).map(([k, v]) => `<option value="${k}" ${k === p.post ? 'selected' : ''}>${v.name}</option>`).join('')}</select>
         <label>Output units</label><select id="pUnits"><option ${p.units === 'mm' ? 'selected' : ''}>mm</option><option ${p.units === 'inch' ? 'selected' : ''}>inch</option></select>
-        <label>Program name</label><input id="pName" value="${esc(p.programName)}" />
+        <label id="pNameL">Program name<small>Also the name of the file</small></label><input id="pName" value="${esc(activeSetup()?.program || '')}" placeholder="${esc(autoProgram())}" />
         <label>Program number</label><input id="pNum" value="${esc(p.programNumber)}" />
         <label>Spindle spin-up dwell (s)</label><input id="pDelay" value="${esc(p.spindleDelay ?? 5)}" />
         <label>Tool changes</label><select id="pTc">${tcOpt('pause', 'Pause, I re-zero Z')}${tcOpt('probe', 'Pause + touch-plate probe')}${tcOpt('split', 'One file per tool')}${tcOpt('m6', 'M6 (controller handles it)')}${tcOpt('sensor', 'Tool length sensor: zero once')}</select>
@@ -3720,12 +3841,12 @@ function openPostDialog() {
       <p class="muted-p" style="margin-top:6px">Touch plate and tool length sensor are set up in Settings → G-code &amp; tool changes. <a href="#" id="pGuide">Sensor guide</a> · <a href="#" id="pPauseGuide">Pause, stop and restart</a></p>
       <div id="pOpsBox"><h5>OPERATIONS</h5>${ready.map(o => `<label class="chk" style="padding:3px 0"><input type="checkbox" data-op="${esc(o.id)}" checked /> ${esc(o.name)} <span style="color:var(--dim)">(${toolless(o) ? 'program step' : esc(toolLabel(toolById(o.toolId)))}${o.status !== 'ok' ? ', will be generated' : ''})</span></label>`).join('')}</div>
       <h5>CHECK BEFORE SAVING</h5><div id="pCheck" class="box"><span class="muted-p">Runs when you preview or save.</span></div>
-      </div><div><h5>PREVIEW</h5><pre class="code" id="pPrev">Click "Preview" to post…</pre></div></div>`,
-    foot: `<button id="pCancel">Close</button><button id="pList">${icon('tools', 15)}Tool-change checklist</button><button id="pPreview">${icon('post', 15)}Preview</button><button id="pEach" title="One file for each operation, numbered in run order, with a run-order sheet">${icon('download', 15)}Save each operation</button><button class="primary" id="pSave">${icon('download', 15)}Post &amp; save</button><button id="pSend" ${st.ncsender?.enabled ? '' : 'disabled'} title="${st.ncsender?.enabled ? 'Load this program into ncSender (it will not start)' : 'Turn on ncSender in Settings first'}">${icon('machine', 15)}Send to ncSender</button>`,
+      </div><div><h5 class="with-btn">PREVIEW<button class="ghost" id="pPreview">Update</button></h5><pre class="code" id="pPrev">Click “Update” to see the program.</pre></div></div>`,
+    foot: `<button id="pCancel">Close</button><button id="pList">${icon('tools', 15)}Tool-change checklist</button><button id="pSheet" title="One page to print for the machine: a picture, the zero point, tools and clamps">${icon('post', 15)}Setup sheet</button><button id="pEach" title="One file for each operation, numbered in run order, with a run-order sheet">${icon('download', 15)}Save each operation</button><button class="primary" id="pSave">${icon('download', 15)}Post &amp; save</button><button id="pSend" ${st.ncsender?.enabled ? '' : 'disabled'} title="${st.ncsender?.enabled ? 'Load this program into ncSender (it will not start)' : 'Turn on ncSender in Settings first'}">${icon('machine', 15)}Send to ncSender</button>`,
   });
   const read = () => {
     p.post = dlg.querySelector('#pPost').value; p.units = dlg.querySelector('#pUnits').value;
-    p.programName = dlg.querySelector('#pName').value; p.programNumber = Number(dlg.querySelector('#pNum').value) || 1001;
+    activeSetup().program = dlg.querySelector('#pName').value.trim(); p.programNumber = Number(dlg.querySelector('#pNum').value) || 1001;
     p.spindleDelay = Number(dlg.querySelector('#pDelay').value) || 0;
     st.toolChange = dlg.querySelector('#pTc').value;
     p.arcs = dlg.querySelector('#pArcs').checked;
@@ -3739,16 +3860,18 @@ function openPostDialog() {
   };
   const opts = programOptions;
   const allMode = () => dlg.querySelector('#pScope')?.value === 'all';
-  const syncScope = () => { const a = allMode(); dlg.querySelector('#pOpsBox').classList.toggle('hidden', a); dlg.querySelector('#pOut')?.classList.toggle('hidden', !a); dlg.querySelector('#pOutL')?.classList.toggle('hidden', !a); };
+  const syncScope = () => { const a = allMode(); dlg.querySelector('#pOpsBox').classList.toggle('hidden', a); for (const id of ['#pName', '#pNameL']) dlg.querySelector(id).classList.toggle('hidden', a); dlg.querySelector('#pOut')?.classList.toggle('hidden', !a); dlg.querySelector('#pOutL')?.classList.toggle('hidden', !a); };
   dlg.querySelector('#pScope')?.addEventListener('change', syncScope);
   const showCheck = code => {
-    const issues = checkGcode(code, p.post);
+    const issues = checkGcode(code, p.post), loose = jobStatus().result?.hold;
+    if (loose) issues.unshift(['warn', loose === 'free' ? 'This job cuts the part loose, and nothing holds it. Leave tabs, or hold down the part itself.' : 'Part of this job cuts while only tabs hold the part. Tape or clamp down the part itself.']);
     dlg.querySelector('#pCheck').innerHTML = issues.map(([k, t]) => `<div class="chk-line ${k}">${k === 'ok' ? '✓' : k === 'warn' ? '⚠' : '✗'} ${esc(t)}</div>`).join('');
     return issues;
   };
   dlg.querySelector('#pCancel').onclick = closeModal;
   dlg.querySelector('#pGuide').onclick = e => { e.preventDefault(); read(); openSensorGuide(openPostDialog); };
   dlg.querySelector('#pPauseGuide').onclick = e => { e.preventDefault(); read(); openPauseGuide(openPostDialog); };
+  dlg.querySelector('#pSheet').onclick = () => { read(); openSetupSheet(allMode()); };
   dlg.querySelector('#pList').onclick = async () => { try { showToolChecklist(await entriesFor()); } catch (e) { postError(e); } };
   const postError = e => {
     console.warn(e);
@@ -3764,11 +3887,19 @@ function openPostDialog() {
     dlg.querySelector('#pPrev').textContent = lines.slice(0, 400).join('\n') + (lines.length > 400 ? `\n… (${lines.length.toLocaleString()} lines total)` : '');
     if (!allMode()) showCheck(code);
   } catch (e) { postError(e); } };
-  const ext = () => ({ fanuc: 'nc', haas: 'nc', mach: 'tap', linuxcnc: 'ngc', grbl: 'nc', grblHAL: 'nc', uccnc: 'tap', marlin: 'gcode' }[p.post] || 'nc');
+  // The preview is there right away and follows the settings, as long as nothing has to be worked out for it first
+  let previewT = null; const body = dlg.querySelector('.modal-body'); // (the window itself is used again for every dialog)
+  const autoPreview = () => { clearTimeout(previewT); previewT = setTimeout(() => {
+    if (!body.isConnected || allMode()) return;
+    const on = [...dlg.querySelectorAll('[data-op]')].filter(c => c.checked).map(c => opById(c.dataset.op));
+    if (on.length && on.every(o => o?.status === 'ok')) dlg.querySelector('#pPreview').onclick();
+  }, 60); };
+  body.addEventListener('change', autoPreview); autoPreview();
+  const ext = () => postExt(p.post);
   // The files to write: one, or one per tool in "one file per tool" mode.
   const buildOutput = entries => {
     const e = ext();
-    const base = (p.programName || 'program').replace(/[^\w.-]+/g, '_');
+    const base = programName().replace(/[^\w.-]+/g, '_') || 'program';
     if (st.toolChange !== 'split') return [{ name: `${base}.${e}`, code: postProcess(entries, opts()) }];
     const groups = perTool(entries); // one file per tool, numbered in the order to run them
     if (!groups.length) return [{ name: `${base}.${e}`, code: postProcess(entries, opts()) }];
@@ -3783,7 +3914,7 @@ function openPostDialog() {
   const buildAllSetups = async () => {
     const groups = await gatherSetups();
     const e = ext(), safe = s => String(s).replace(/[\\\\/:*?"<>|]+/g, '_').trim();
-    const proj = safe(activeProject()?.name || p.programName || 'program');
+    const proj = safe(activeProject()?.name || 'program');
     if (!groups.some(g => g.entries.length)) { toast('Nothing to save', 'warn'); return null; }
     const base = { ...opts(), toolChange: st.toolChange === 'split' ? 'pause' : st.toolChange };
     const mode = dlg.querySelector('#pOut')?.value || 'files';
@@ -3816,7 +3947,7 @@ function openPostDialog() {
     const r = await prepare('Save anyway');
     if (!r) return;
     if (r.files.length > 1) {
-      const where = await saveFileSet(r.files, p.programName || 'program');
+      const where = await saveFileSet(r.files, programName());
       if (!where) return;
       toast(`Saved ${r.files.length} files in ${where}, one per ${allMode() ? 'setup' : 'tool change, numbered in run order'}`, 'ok');
       if (!allMode()) showToolChecklist(r.entries);
@@ -3831,7 +3962,7 @@ function openPostDialog() {
     let setups;
     if (allMode()) { read(); setups = (await gatherSetups()).filter(g => g.entries.length); }
     else setups = [{ name: activeSetup()?.name || 'Setup 1', workOffset: activeSetup()?.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries: await entriesFor() }];
-    const job = p.programName && p.programName !== 'part' ? p.programName : activeProject()?.name || 'program', base = opts();
+    const job = (!allMode() && activeSetup()?.program) || activeProject()?.name || 'program', base = opts();
     const files = operationFiles(setups, { job, ext: ext(), units: p.units });
     if (!files.length) return toast('Nothing to save', 'warn');
     // with a tool length sensor only the first file of a setup sets the reference; the others keep it
@@ -3876,6 +4007,92 @@ function openPauseGuide(back) {
 }
 
 // Printable list of every tool change, in order, with what to do at each one.
+// ---- setup sheet: one page per setup to take to the machine (setupsheet.js)
+// The flat floors of the part, at the exact height the model has them (the analysis rounds to 0.02 mm)
+function flatFloors() {
+  const b = state.part.bounds, all = (state.summary?.flatLevels || []).filter(l => l.z > b.zmin + 0.05 && l.area > 15).map(l => ({ ...l, exact: l.z, off: 0.021 })), p = state.part.geometry.attributes.position.array;
+  if (all.length) for (let k = 2; k < p.length; k += 3) for (const l of all) { const d = Math.abs(p[k] - l.z); if (d < l.off) { l.off = d; l.exact = p[k]; } }
+  // a depth is measured from the highest flat face: a dome or a rounded edge may stand a little higher
+  const top = Math.max(...all.map(l => l.exact)), floors = all.filter(l => l.z < b.zmax - 0.05 && l.exact < top - 0.01).map(l => ({ ...l, depth: top - l.exact }));
+  return floors;
+}
+// The part from above for the drawing: its outline, what stands above each flat floor, and the holes. In mm from the corner of the stock.
+function sheetDrawing(sb) {
+  const b = state.part.bounds, at = l => l.map(p => [(p[0] ?? p.x) - sb.xmin, (p[1] ?? p.y) - sb.ymin]), tris = state.part.geometry.attributes.position.array, few = loops => loops && loops.reduce((n, l) => n + l.length, 0) < 6000 ? loops : null;
+  const above = z => { try { return few(sliceAbove(tris, z).map(toMM).filter(l => l.length > 2)); } catch { return null; } };
+  const floors = flatFloors().sort((p, q) => p.z - q.z).slice(-5), z = wcsPoint();
+  return {
+    part: [b.xmin - sb.xmin, b.ymin - sb.ymin, b.xmax - sb.xmin, b.ymax - sb.ymin], outline: (partOutline() || []).map(at), steps: floors.map(l => above(l.z + 0.03)).filter(l => l?.length).map(l => l.map(at)),
+    holes: (state.summary?.holes || []).map(h => ({ x: h.x - sb.xmin, y: h.y - sb.ymin, d: h.diameter })), zero: [z[0] - sb.xmin, z[1] - sb.ymin],
+    clamps: [...viseBoxes(activeSetup()?.vise, sb).map(j => ({ kind: 'vise', x: j.xmin - sb.xmin, y: j.ymin - sb.ymin, w: j.xmax - j.xmin, l: j.ymax - j.ymin })), ...(state.fixtures || []).filter(f => f.enabled !== false).map(f => ({ kind: f.kind, x: +f.x, y: +f.y, w: +f.w, l: +f.l }))],
+  };
+}
+// The sizes this setup finishes, to measure before the part comes off the machine. low: each operation's deepest Z
+function sheetChecks(entries, low, sb, i) {
+  const b = state.part.bounds, out = [], cuts = entries.filter(e => e.tool && Number.isFinite(low(e))), deep = e => low(e) + wcsPoint()[2];
+  if (cuts.some(e => (e.op.type === 'contour2d' ? !/inner/i.test(e.op.params?.side || '') : e.op.type === 'contour') && deep(e) < b.zmin + 0.5)) out.push({ name: 'Length, along X', size: b.xmax - b.xmin, with: 'Calipers' }, { name: 'Width, along Y', size: b.ymax - b.ymin, with: 'Calipers' });
+  if (cuts.some(e => e.op.type === 'face' && Math.abs(deep(e) - b.zmax) < 0.05) && (i > 0 || b.zmin - sb.zmin < 0.05)) out.push({ name: 'Thickness', size: b.zmax - b.zmin, with: 'Calipers' });
+  const closed = new Set((state.summary?.enclosedPockets || []).map(p => p.floor.toFixed(2))), floors = flatFloors().sort((p, q) => q.area - p.area);
+  for (const l of floors.filter(l => cuts.some(e => !['face', 'contour2d', 'drill', 'tap', 'thread'].includes(e.op.type) && e.tool.type !== 'spot' && Math.abs(deep(e) - l.z) < 0.06)).slice(0, 3)) out.push({ name: closed.has(l.z.toFixed(2)) ? 'Pocket depth' : 'Recess depth', size: l.depth, with: 'Depth gauge' });
+  const sizes = new Map(); for (const h of state.summary?.holes || []) { const k = h.diameter.toFixed(2); sizes.set(k, { d: h.diameter, n: (sizes.get(k)?.n || 0) + 1 }); }
+  const made = d => cuts.some(e => { const p = e.op.params || {}, t = e.tool; if (p.spotOnly || t.type === 'spot') return false; if (e.op.type === 'drill') return t.type === 'drill' && Math.abs(t.diameter - d) < 0.1; return ['bore', 'circular'].includes(e.op.type) && t.diameter < d && d >= (Number(p.minDia) || 0) - 0.01 && d <= (Number(p.maxDia) || 1e9) + 0.01; });
+  for (const h of [...sizes.values()].filter(h => made(h.d)).slice(0, 4)) out.push({ name: h.n > 1 ? `${h.n} holes, diameter` : 'Hole, diameter', size: h.d, with: 'Pin gauge or calipers' });
+  return out;
+}
+const postExt = post => ({ fanuc: 'nc', haas: 'nc', mach: 'tap', linuxcnc: 'ngc', grbl: 'nc', grblHAL: 'nc', uccnc: 'tap', marlin: 'gcode' }[post] || 'nc');
+function sheetSetup(entries, i, all) {
+  const su = activeSetup(), sb = stockBox(), b = state.part.bounds, s = state.stock, z0 = wcsPoint()[2], secs = e => e.op.stats?.seconds || 0, mode = state.settings.toolChange;
+  const groups = []; for (const e of entries.filter(x => x.tool)) { const g = groups.at(-1); if (g?.tool.id === e.tool.id) g.list.push(e); else groups.push({ tool: e.tool, list: [e] }); }
+  const lowest = m => { let z = Infinity; for (let k = 0; k < (m?.length || 0); k += 4) if (m[k] !== 0 && m[k] !== 4) z = Math.min(z, m[k + 3]); return Number.isFinite(z) ? z - z0 : null; };
+  const { block, result } = jobStatus(), vise = su.vise ? viseState() : null, spot = ZERO_SPOTS[s.wcs] || ZERO_SPOTS['top-front-left'], low = new Map(entries.map(e => [e, lowest(e.moves)])), on = (state.fixtures || []).filter(f => f.enabled !== false && f.kind !== 'keep-out').length;
+  // the last cut round the outside, when it leaves stock underneath that keeps the part in place
+  const round = i === 0 && !result?.hold ? entries.find(e => e.op.type === 'contour2d' && !/inner/i.test(e.op.params?.side || '') && low.get(e) !== null) : null, under = round ? low.get(round) + z0 - sb.zmin : 0;
+  return {
+    index: i, name: su.name, workOffset: su.workOffset || 'G54', image: viewer.picture(660, 460), drawing: sheetDrawing(sb), checks: sheetChecks(entries, e => low.get(e) ?? NaN, sb, i), stock: { x: sb.xmax - sb.xmin, y: sb.ymax - sb.ymin, z: sb.zmax - sb.zmin },
+    part: { name: state.part.name, x: b.xmax - b.xmin, y: b.ymax - b.ymin, z: b.zmax - b.zmin, above: sb.zmax - b.zmax, below: b.zmin - sb.zmin },
+    zero: { label: spot.label, on: s.wcs === 'part origin' ? '' : onPart() ? 'part' : 'stock' },
+    clamps: (state.fixtures || []).filter(f => f.enabled !== false).map(f => ({ name: f.name, kind: f.kind, x: +f.x, y: +f.y, w: +f.w, l: +f.l, h: f.kind === 'keep-out' ? null : +f.h })),
+    held: [su.vise && su.vise.on !== false ? 'Vise' : '', on ? `${on} clamp${on > 1 ? 's' : ''}` : '', su.held ? 'part held itself' : ''].filter(Boolean).join(', '),
+    notes: [i > 0 && s.only ? 'Before you start, cut the tabs and take the loose stock off' : '', i > 0 && s.same ? 'Turn the block over: it is the same block as in the setup before' : '', su.vise && su.vise.on !== false ? `Hold it in the vise: ${viseText(su.vise)}` : '',
+      onPart() ? zeroHow() : '', under > 0.5 ? `“${round.op.name}” stops ${sheetLength(under, state.post.units)} above the bottom of the stock. That layer holds the part, so don’t cut any deeper in this setup` : ''].filter(Boolean),
+    tools: groups.map(g => ({ number: g.tool.number, name: g.tool.name || toolLabel(g.tool), type: g.tool.type, diameter: g.tool.diameter, stickout: holderGeom(g.tool).stickout, flutes: Number(g.tool.flutes) || null, material: g.tool.material })),
+    ops: entries.map(e => ({ name: e.op.name, tool: e.tool?.number ?? null, rpm: e.op.feeds?.rpm, feed: e.op.feeds?.feed, seconds: secs(e), depth: low.get(e) })),
+    toolChange: { probe: 'the machine stops. Swap the bit, put the touch plate under it and press Resume.', sensor: 'the machine lifts and waits. Swap the bit and press start. It is measured on the sensor: do not set zero again.', split: 'every tool has its own file. Swap the bit, set only Z zero again, then start the next file.', m6: 'the controller stops or swaps the tool by itself.' }[mode] || 'the program pauses. Swap the bit, set only Z zero again (leave X and Y alone), press Resume.',
+    file: all ? `${[activeProject()?.name || 'program', su.name].map(n => String(n).replace(/[\\/:*?"<>|]+/g, '_').trim()).join(' - ')}.${postExt(state.post.post)}` : mode === 'split' ? 'One file per tool' : `${programName().replace(/[^\w.-]+/g, '_') || 'program'}.${postExt(state.post.post)}`, seconds: entries.reduce((a, e) => a + secs(e), 0),
+    warnings: [!result && block ? 'This setup has not been simulated. Simulate it in the app before you cut.' : result?.gouges || result?.fixtures || result?.holders || result?.shanks ? 'The simulation found conflicts. Fix them before you cut.' : '', result?.hold === 'free' ? 'This job cuts the part loose, and nothing holds it. Leave tabs, or hold down the part itself.' : result?.hold ? 'Only tabs or a thin skin hold the part during part of this job.' : '', ...(vise?.items || []).filter(x => x.kind !== 'ok').map(x => x.text)].filter(Boolean),
+  };
+}
+// What the sheet says about recesses, holes and dangers needs the part analyzed and the job simulated. client: a simulation of its own, so the one on screen stays as it is
+async function sheetReady(client) {
+  if (!state.summary) await analyzePart();
+  const list = visibleOps().filter(simUsable); if (jobStatus().result || !list.length) return;
+  busy(`Checking ${activeSetup()?.name || 'the job'} for the setup sheet…`);
+  try {
+    await ensureEarlier();
+    const stamp = jobStamp(visibleOps()), { report } = await client.run(simJob(list, { maxCells: 600000 }), state.part.geometry.attributes.position.array, modelVersion);
+    saveReport(stamp, report);
+  } catch (e) { console.warn('the setup sheet says this setup is not simulated', e); }
+}
+async function openSetupSheet(all) {
+  if (!state.part || !state.ops.length) return toast('Make toolpaths first', 'warn');
+  const client = new SimClient();
+  try {
+    // (the earlier cuts are drawn a moment after switching to a setup)
+    const setups = all ? (await gatherSetups(async (entries, i) => { if (i) await new Promise(r => setTimeout(r, 900)); if (!entries.length) return null; await sheetReady(client); return sheetSetup(entries, i, true); })).map(g => g.more).filter(Boolean) : (await sheetReady(client), [sheetSetup(completeEntries(visibleOps()), setupIndex())]);
+    if (!setups.length) return toast('Make toolpaths first', 'warn');
+    printPage(setupSheetHtml({ project: activeProject()?.name || state.part.name, machine: state.machine.name || '', material: state.material, units: state.post.units, date: new Date().toLocaleDateString(), count: state.setups.length, setups }));
+  } catch (e) { toast(`No setup sheet: ${e.message}`, 'err'); } finally { client.cancel(); client.worker?.terminate(); busy(null); }
+}
+// Prints from a hidden frame: pop-up windows are blocked in the desktop app
+function printPage(html) {
+  const f = document.createElement('iframe'); f.className = 'print-frame'; f.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
+  document.body.appendChild(f); const d = f.contentDocument; d.open(); d.write(html); d.close();
+  const go = () => { f.contentWindow.focus(); f.contentWindow.print(); }, img = [...d.images].filter(i => !i.complete);
+  // (the lettering loads a moment later: without waiting the first print would use another one)
+  const font = Promise.race([Promise.all(['400', '600'].map(w => d.fonts.load(`${w} 13px "Sheet Plex"`))).catch(() => {}), new Promise(r => setTimeout(r, 2000))]);
+  Promise.all([font, ...img.map(i => new Promise(r => { i.onload = i.onerror = r; }))]).then(go); setTimeout(() => f.remove(), 60000);
+}
+
 function showToolChecklist(entries) {
   const groups = [];
   for (const e of entries.filter(x => x.tool)) { const g = groups[groups.length - 1]; if (g && g.tool.number === e.tool.number) g.list.push(e); else groups.push({ tool: e.tool, list: [e] }); }
@@ -5127,11 +5344,13 @@ function resumeFromSim() {
       warned = true; dlg.querySelector('#rsCheck').innerHTML = bad.map(i => `<div class="chk-line bad">✗ ${esc(i[1])}</div>`).join(''); dlg.querySelector('#rsOk').textContent = 'Save anyway';
       return;
     }
-    downloadBlob(new Blob([code], { type: 'text/plain' }), `${(state.post.programName || 'program').replace(/[^\w.-]+/g, '_')}_resume_${fmtTime(at).replace(/:/g, '-')}.nc`);
+    downloadBlob(new Blob([code], { type: 'text/plain' }), `${programName().replace(/[^\w.-]+/g, '_') || 'program'}_resume_${fmtTime(at).replace(/:/g, '-')}.nc`);
     closeModal(); toast('Restart file saved', 'ok');
   };
 }
 
+// The part itself is taped, glued or screwed down in this setup: don't warn when it is cut out of the stock
+function setHeld(on) { activeSetup().held = on; persistSoon(); if (state.selected === 'setup') renderProps(); refreshReview(); simFollowEdits(); }
 // ------------------------------------------------------------------ simulation report
 function simProblems(rep) {
   const items = [];
@@ -5146,6 +5365,13 @@ function simProblems(rep) {
     if (L.floors.maxMm > 0.05) parts.push(`${L.floors.maxMm.toFixed(2)} mm is still left on the floors`);
     items.push({ op: null, kind: 'warn', title: 'Material left on the part', finish: { walls: L.walls.maxMm > 0.05, floors: L.floors.maxMm > 0.05 }, text: `${parts.join(' and ')} (amber) — add a finishing pass.` });
   }
+  if (rep.hold) {
+    const { state: how, later, start, opId, t } = rep.hold, o = opById(opId), more = later ? ` ${later} more operation${later > 1 ? 's cut' : ' cuts'} it after that.` : '';
+    items.push({ op: null, kind: 'warn', hold: o, tabs: how === 'free' && o?.type === 'contour2d' && !o.params?.tabs, t, title: how === 'free' ? 'Nothing holds the part' : 'Only tabs hold the part',
+      text: how === 'free' ? `“${o?.name || 'An operation'}” cuts the part loose. It can move, jam the cutter or fly off.${more} ${o?.type !== 'contour2d' && cutOutBefore()?.tabs === false ? `“${cutOutBefore().op.name}” in ${cutOutBefore().su.name} leaves no tabs: turn them on there before you cut it` : 'Leave tabs'}, or hold down the part itself.`
+        : start ? `From the start of this setup only tabs or a thin skin hold the part, and ${later} operation${later > 1 ? 's cut' : ' cuts'} it. Tape or clamp down the part itself.`
+          : `After “${o?.name || 'an operation'}” only tabs or a thin skin hold the part.${more} Tape or clamp down the part itself${later ? ', or do that operation last' : ''}.` });
+  }
   const gc = clearanceIssue();
   if (gc) items.push({ op: null, kind: 'warn', text: `Part is too tall to fit under the gantry by ${gc.overBy.toFixed(1)} mm — the beam would hit the top of the stock or clamps.` });
   return items;
@@ -5155,10 +5381,12 @@ function showSimReport(rep) {
   if (!items.length) { toast('Simulation complete — no problems found', 'ok'); return; }
   const dlg = modal({
     title: items.some(i => i.kind === 'bad') ? `Simulation found ${items.length} problem${items.length > 1 ? 's' : ''}` : `Simulation: ${items.length} thing${items.length > 1 ? 's' : ''} to check`, iconName: 'warn', narrow: true,
-    body: items.map((it, i) => `<div class="plan-op"><div style="flex:1"><b class="${it.kind === 'bad' ? 'bad-txt' : 'warn-txt'}">${esc(it.title || it.op?.name || 'Operation')}</b><small>${esc(it.text)}</small></div><div style="display:flex;flex-direction:column;gap:4px"><button data-show="${i}">Show</button>${it.op ? `<button class="primary" data-fix="${i}">${icon('ai', 13)}Ask AI to fix</button>` : ''}${it.finish ? `<button class="primary" data-finish="${i}">Add finishing passes</button>` : ''}${it.stick ? `<button class="primary" data-stick="${i}">Set stickout to ${it.stick.needed} mm</button>` : ''}</div></div>`).join('') + '<p class="muted-p">Red spots on the simulated stock mark where it cut too deep. Small marks along sharp edges can be grid noise.</p>',
+    body: items.map((it, i) => `<div class="plan-op"><div style="flex:1"><b class="${it.kind === 'bad' ? 'bad-txt' : 'warn-txt'}">${esc(it.title || it.op?.name || 'Operation')}</b><small>${esc(it.text)}</small></div><div style="display:flex;flex-direction:column;gap:4px"><button data-show="${i}">Show</button>${it.op ? `<button class="primary" data-fix="${i}">${icon('ai', 13)}Ask AI to fix</button>` : ''}${it.finish ? `<button class="primary" data-finish="${i}">Add finishing passes</button>` : ''}${it.hold ? `${it.tabs ? `<button class="primary" data-tabs="${i}">Add tabs</button>` : ''}<button data-held="${i}">I hold it down</button>` : ''}${it.stick ? `<button class="primary" data-stick="${i}">Set stickout to ${it.stick.needed} mm</button>` : ''}</div></div>`).join('') + '<p class="muted-p">Red spots on the simulated stock mark where it cut too deep. Small marks along sharp edges can be grid noise.</p>',
   });
   dlg.querySelectorAll('[data-show]').forEach(b => b.onclick = () => { const it = items[+b.dataset.show]; closeModal(); if (sim?.ready && it.t != null) { sim.mode = 'play'; simJump(it.t); } });
   dlg.querySelectorAll('[data-finish]').forEach(b => b.onclick = async () => { const it = items[+b.dataset.finish]; closeModal(); stopSim(); await addFinishingPasses(it.finish); });
+  dlg.querySelectorAll('[data-tabs]').forEach(b => b.onclick = async () => { const o = items[+b.dataset.tabs].hold; closeModal(); stopSim(); o.params = { ...o.params, tabs: true, tabCount: tabWish().count, tabMode: 'auto (avoids clamps)', tabPoints: [], tabWidth: tabSize().width, tabHeight: tabSize().height }; persistSoon(); await generateOp(o); renderProps(); if (o.stats?.resolved?.tabs) toast(`${o.stats.resolved.tabs} tabs added to “${o.name}”`, 'ok'); showResult(); });
+  dlg.querySelectorAll('[data-held]').forEach(b => b.onclick = () => { closeModal(); setHeld(true); toast('Noted for this setup. Change it under Clamps in the setup menu', 'ok'); });
   dlg.querySelectorAll('[data-stick]').forEach(b => b.onclick = () => { const it = items[+b.dataset.stick]; closeModal(); stopSim(); setStickout(it.stick.tool, it.stick.needed); });
   dlg.querySelectorAll('[data-fix]').forEach(b => b.onclick = async () => { const it = items[+b.dataset.fix]; closeModal(); stopSim(); await aiFixIssue(it.op, it.fix); });
 }
@@ -5230,7 +5458,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-// ------------------------------------------------------------------ job tools: review, undo / redo, search, Strategy Lab, GPU replay
+// ------------------------------------------------------------------ job tools: review, undo / redo, search, Strategy Lab
 function visibleOps() { return state.ops.filter(o => o.visible !== false); }
 
 // What's left before this setup is ready to post: { block: '' when ready, result: last whole-job simulation if still current }.
@@ -5247,6 +5475,7 @@ function jobStatus(ops = visibleOps()) {
     else if (travelStatus()?.bad.length) { const tr = travelStatus(); block = `Outside the machine travel: ${tr.bad.join(', ')} mm (${tr.ops.join(', ')}). ${travelHint(tr)}`; }
     else if (!result) block = last ? 'Job changed since it was last checked' : 'Not checked yet';
     else if (result.gouges || result.fixtures || result.holders || result.shanks) block = 'Conflicts found: see the result';
+    else if (result.hold === 'free') block = 'Nothing holds the part: see the result';
   }
   return { block, result };
 }
@@ -5284,10 +5513,12 @@ function reviewJob() {
   const secs = o => o.stats?.seconds || 0, total = ops.reduce((a, o) => a + secs(o), 0);
   const row = (name, value) => `<div class="review-row"><span>${esc(name)}</span><b>${esc(String(value))}</b></div>`;
   const f = state.summary || {}, holes = f.holes || [], pockets = f.enclosedPockets || [];
+  const holeName = h => `${h.through ? 'Through' : 'Blind'} hole Ø${+(+h.diameter).toFixed(3)} mm${h.tapDrillFor ? ` · tap drill for ${h.tapDrillFor}` : ''}`, alike = Map.groupBy(holes, h => holeName(h) + '|' + h.depth);
   const thin = state.part ? detectThinWalls() : [];
   const sim = r ? row('Cutting / rapid / dwell', [r.timing.cut, r.timing.rapid, r.timing.dwell].map(fmtTime).join(' / '))
     + row('Gouges / clamp hits / holder hits / shank hits', [r.gouges, r.fixtures, r.holders, r.shanks].join(' / '))
     + row('Stock left on walls / floors', `${r.wall.toFixed(2)} / ${r.floor.toFixed(2)} mm`)
+    + (r.hold ? row('Holding the part', r.hold === 'free' ? 'Cut loose: nothing holds it' : 'Only tabs or a thin skin') : '')
     + row('Simulation grid', `${r.resolution.toFixed(3)} mm`) : '';
   const dlg = modal({
     title: `Job review · ${esc(activeSetup()?.name || 'Setup')}`, iconName: 'simulate',
@@ -5299,7 +5530,7 @@ function reviewJob() {
       <h5>TIME BY OPERATION</h5>
       ${ops.slice().sort((a, b) => secs(b) - secs(a)).map(o => row(o.name, secs(o) ? `${fmtTime(secs(o))} · ${Math.round(100 * secs(o) / Math.max(1, total))}%` : o.status)).join('') || '<p class="muted-p">No operations yet.</p>'}
       <h5>FEATURES · ${holes.length} HOLES · ${pockets.length} POCKETS</h5>
-      ${holes.map(h => row(`${h.through ? 'Through' : 'Blind'} hole Ø${+(+h.diameter).toFixed(3)} mm${h.tapDrillFor ? ` · tap drill for ${h.tapDrillFor}` : ''}`, `X ${+(+h.x).toFixed(3)}  Y ${+(+h.y).toFixed(3)}  depth ${h.depth}`)).join('')}
+      ${[...alike.values()].map(l => `<details><summary class="review-row"><span>${esc(holeName(l[0]))}</span><b>${l.length} × ${l[0].depth} mm deep</b></summary>${l.map(h => row(`X ${+(+h.x).toFixed(3)}`, `Y ${+(+h.y).toFixed(3)}`)).join('')}</details>`).join('')}
       ${pockets.map(p => row(`Pocket ${p.area} mm²`, `floor Z ${p.floor}  depth ${p.depth}`)).join('')}
       ${thin?.length ? row('Thin walls found', thin.length) : ''}
       ${!holes.length && !pockets.length ? '<p class="muted-p">No holes or enclosed pockets found.</p>' : ''}
@@ -5378,7 +5609,7 @@ function openSearch() {
     ['AI toolpaths', () => openPlanDialog()], ['Instant plan without AI', () => runInstant()], ['Can I make this part?', openPartCheck], ['Plan the sides', openSides], ['Compare AI plans', () => openPlanDialog(true)],
     ['Optimize toolpaths', () => compareExisting()], ['Test AI repairs', () => compareExisting(true)],
     ['Job review', reviewJob], ['Generate all toolpaths', () => generateAll()], ['See the finished result', () => showResult()], ['Simulate all', () => startSim()],
-    ['GPU replay', gpuReplay], ['Post (save G-code)', openPostDialog], ['Undo', () => restoreEdit('undo')], ['Redo', () => restoreEdit('redo')],
+    ['Post (save G-code)', openPostDialog], ['Print setup sheet', () => openSetupSheet(state.setups.length > 1)], ['Undo', () => restoreEdit('undo')], ['Redo', () => restoreEdit('redo')],
     ['Settings', () => openSettings()], ['Keyboard shortcuts', showShortcuts],
     ...state.ops.map(o => [`Go to operation: ${o.name}`, () => select(o.id)]),
     ...Object.entries(OPS).map(([k, d]) => [`Add operation: ${d.name}`, () => addOp(k)]),
@@ -5408,16 +5639,6 @@ function openSearch() {
   };
   d.onclose = () => d.remove();
   document.body.append(d); d.showModal(); input.focus(); draw();
-}
-
-// ---- GPU replay of the visible toolpaths
-function gpuReplay() {
-  const ops = visibleOps().filter(o => !toolless(o));
-  if (!state.part || !ops.length || !ops.every(usableForPost)) return toast('Generate the toolpaths first', 'warn');
-  if (sim?.playing) simJump(sim.clock);
-  const entries = ops.map(o => ({ op: o, tool: toolById(o.toolId), moves: o.moves, feeds: o.feeds, seconds: o.stats?.seconds }));
-  try { stockReplay(new Timeline(entries, state.machine.limits.rapid), stockBox(), fmtTime); }
-  catch (e) { toast(e.message, 'warn'); }
 }
 
 // ---- Strategy Lab: generate and simulate each candidate off screen, then let the user pick one.
@@ -5565,7 +5786,6 @@ function installJobTools() {
   $('#aiVariants').onclick = () => openPlanDialog(true);
   $('#optimize').onclick = () => compareExisting();
   $('#repair').onclick = () => compareExisting(true);
-  $('#replayBtn').onclick = gpuReplay;
   $('#reviewJob').onclick = reviewJob;
   $('#quickPost').onclick = openPostDialog;
   window.addEventListener('pagehide', () => { learnFromEdits(); if (projects.active && !restoringHistory) persist(); });

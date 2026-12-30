@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/vendor/fonts/ibm-plex-mono/400.css" />
   <link rel="stylesheet" href="/css/app.css" />
   <link rel="stylesheet" href="/css/workspace.css" />
+  <link rel="stylesheet" href="/css/viewcube.css" />
   <!-- Only this app's own files may run: no inline scripts or event handlers, so injected HTML can't run code. The hash is the import map below: change both together. 'unsafe-eval' is for the STEP/IGES reader (WebAssembly loader). -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-KA/zsLaTuvGhzsxWFGDiC7udS111oQdegymZtI7sWIM=' 'wasm-unsafe-eval' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <script type="importmap">{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }</script>
@@ -44,7 +45,6 @@
     <button id="aiVariants" class="lab" title="Ask the AI for three plans, then generate and simulate each one to compare">Compare AI plans</button>
     <button id="optimize" class="lab" title="Try a different operation order, pass angles, linking and hole routes. No AI needed">Optimize</button>
     <button id="repair" class="lab" title="Simulate, then let the AI try up to two fixes for any conflicts. You choose what to keep">Test repairs</button>
-    <button id="replayBtn" title="Quick top-down preview of material removal on the graphics card">GPU replay</button>
     <span class="gap"></span>
     <button id="reviewJob" title="Job review (Ctrl+Shift+J)">Review</button>
     <button id="quickPost" class="primary" title="Post process and save G-code">Post</button>
@@ -61,6 +61,7 @@
 
     <section class="viewport-wrap">
       <div id="viewport"></div>
+      <div class="cube-spot" id="cubeSpot"></div>
       <div class="navbar"><div class="view-toggles" id="viewToggles"></div><span class="nav-sep"></span><div class="viewcube" id="viewcube">
         <button data-v="top">TOP</button><button data-v="front">FRONT</button><button data-v="right">RIGHT</button><button data-v="iso">ISO</button><button data-v="fit" title="Fit (double-click viewport)">FIT</button><button data-v="machine" title="Zoom out to the whole machine">MACHINE</button>
       </div></div>

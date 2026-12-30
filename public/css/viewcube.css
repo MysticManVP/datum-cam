@@ -1,0 +1,29 @@
+/* The view cube (public/js/viewcube.js). The cube's edge is 52px: HALF there must match. */
+.vcube { position: relative; width: 92px; height: 92px; user-select: none; touch-action: none; }
+.vcube-box { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
+.vcube-face {
+  position: absolute; left: -26px; top: -26px; width: 52px; height: 52px; display: grid;
+  grid-template: 11px 1fr 11px / 11px 1fr 11px; backface-visibility: hidden;
+  background: var(--panel-head); box-shadow: inset 0 0 0 1px var(--control-border);
+}
+.vcube .vcube-cell {
+  display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; padding: 0; margin: 0;
+  background: transparent; border: 0; border-radius: 0; color: var(--muted); cursor: pointer; transition: none;
+  font-size: 8.5px; font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.vcube .vcube-cell.hot, .vcube .vcube-cell:focus-visible { background: var(--accent); color: var(--on-accent); }
+.vcube .vcube-cell:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+.vcube.dragging, .vcube.dragging .vcube-cell { cursor: grabbing; }
+.vcube .vcube-home {
+  position: absolute; left: -2px; top: -2px; width: 20px; height: 20px; padding: 0; justify-content: center;
+  color: var(--muted); background: var(--panel); border: 1px solid var(--line2); opacity: 0;
+}
+.vcube:hover .vcube-home, .vcube:has(:focus-visible) .vcube-home { opacity: 1; }
+.vcube .vcube-home:hover { color: var(--text); background: var(--hover); }
+.vcube .vcube-home:focus-visible { outline: 2px solid var(--accent); }
+.vcube-tip {
+  position: absolute; left: 50%; top: 100%; transform: translateX(-50%); pointer-events: none;
+  font-size: 10px; font-weight: 600; color: var(--text); background: var(--panel); border: 1px solid var(--line2);
+  border-radius: var(--r-sm); padding: 1px 7px; white-space: nowrap;
+}
+.vcube-tip:empty { display: none; }

@@ -264,6 +264,8 @@ export function updateRouter({ version, onQuit, mode } = {}) {
       res.end();
       setTimeout(() => { try { onQuit?.(); } catch {} }, 500);
     } catch (e) {
+      // a file that is still open cannot really be deleted: wait until it is closed
+      if (out && !out.closed) await new Promise(r => { out.once('close', r); out.destroy(); });
       cleanup();
       if (!res.writableEnded) { emit({ type: 'error', message: String(e.message || e) }); res.end(); }
     } finally { applying = false; }

@@ -1,7 +1,7 @@
 // Turns cutting passes into a full move list: ordering, stay-down links, minimal-lift
 // retracts, ramp / helix / plunge entries. Moves are { t, x, y, z } with
 // t: 0 rapid, 1 cut, 2 plunge, 3 ramp/lead.
-import { sample, NEG, toolProfile } from './field.js';
+import { sample, stamper, NEG, toolProfile } from './field.js';
 
 export const RAPID = 0, CUT = 1, PLUNGE = 2, RAMP = 3;
 
@@ -379,15 +379,7 @@ function makeTracker(g, tool) {
   for (let dj = -qn; dj <= qn; dj++) for (let di = -qn; di <= qn; di++) if (Math.hypot(di, dj) * res <= qr) qo.push(di, dj);
   let top = -Infinity;
   for (let k = 0; k < g.data.length; k++) if (g.data[k] > top) top = g.data[k];
-  const stampAt = (x, y, z) => {
-    const ci = Math.round((x - g.x0) / res), cj = Math.round((y - g.y0) / res);
-    for (let k = 0; k < fp.length; k += 3) {
-      const i = ci + fp[k], j = cj + fp[k + 1];
-      if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) continue;
-      const idx = j * g.nx + i, zz = z + fp[k + 2];
-      if (zz < g.data[idx]) g.data[idx] = zz;
-    }
-  };
+  const stampAt = stamper(g, fp);
   // the middle of the cutter's tip: an end mill hardly cuts there, so this is what must never be pushed straight down
   const cr = R * 0.55, cn = Math.ceil(cr / res), co = [];
   for (let dj = -cn; dj <= cn; dj++) for (let di = -cn; di <= cn; di++) if (Math.hypot(di, dj) * res <= cr) co.push(di, dj);

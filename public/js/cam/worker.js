@@ -1,7 +1,7 @@
 // Toolpath worker: keeps the part mesh, builds heightmaps, runs strategies off the UI thread.
 // Several of these run in parallel (a pool). One of them also tracks the "remaining stock"
 // so later operations can skip air cuts and rest-machine only what is left.
-import { buildHeightmap, cloneGrid, sample, NEG, toolProfile } from './field.js';
+import { buildHeightmap, cloneGrid, sample, stamper, NEG, toolProfile } from './field.js';
 import { runStrategy, resolveParams, wideStock } from './strategies.js';
 import { link, rampDescents, orderPasses, orderLevels, orderGroups, packMoves } from './link.js';
 import { partSummary, refineHoles, detectHoles, flatLevels } from './features.js';
@@ -165,16 +165,7 @@ function stampMoves(moves, tool) {
   if (remain.wide) stampGrid(moves, tool, remain.wide.grid, remain.wide.under);
 }
 function stampGrid(moves, tool, g, under) {
-  const fp = footprint(tool, g.res), step = g.res * 0.75;
-  const stampAt = (x, y, z) => {
-    const ci = Math.round((x - g.x0) / g.res), cj = Math.round((y - g.y0) / g.res);
-    for (let k = 0; k < fp.length; k += 3) {
-      const i = ci + fp[k], j = cj + fp[k + 1];
-      if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) continue;
-      const idx = j * g.nx + i, zz = z + fp[k + 2];
-      if (zz < g.data[idx]) g.data[idx] = under && zz <= under[idx] + 1e-3 ? NEG : zz;
-    }
-  };
+  const step = g.res * 0.75, stampAt = stamper(g, footprint(tool, g.res), under);
   let px = null, py, pz;
   for (let i = 0; i < moves.length; i += 4) {
     const t = moves[i];

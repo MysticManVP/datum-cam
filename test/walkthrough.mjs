@@ -1,6 +1,6 @@
 // End-to-end walkthrough on the harder test part, in a real (hidden) app window with a throwaway profile:
 // import, clamps, AI toolpaths (real AI with --ai, otherwise a built-in job), generate, simulate to the end,
-// job review, Strategy Lab, GPU replay and post, with screenshots of each step.
+// job review, Strategy Lab and post, with screenshots of each step.
 // Run: node scripts/make-test-part.mjs && npx electron test/walkthrough.mjs [--ai] [--out=folder]
 import { app, BrowserWindow } from 'electron';
 import { startServer } from '../server/index.js';
@@ -103,15 +103,12 @@ app.whenReady().then(async () => {
   await run("if (q('#simCmp')) { q('#simCmp').checked = true; q('#simCmp').dispatchEvent(new Event('change')); } q('[data-v=\"iso\"]').click()");
   await shot('08-end-simulation-compare');
 
-  // ---- job review, replay, post
+  // ---- job review, post
   await run("click('#simClose'); click('#reviewJob')");
   await until("q('.review')");
   log('review:', (await text('.review')).replace(/\n+/g, ' | ').slice(0, 1200));
   await shot('09-job-review');
-  await run("click('#mClose'); click('#replayBtn')");
-  await until("q('.stock-film canvas') || [...document.querySelectorAll('.toast')].length", 'replay');
-  await shot('10-gpu-replay');
-  await run("q('.stock-film')?.close()");
+  await run("click('#mClose')");
   await run("click('#quickPost')"); await until("q('#pPreview')");
   await run("click('#pPreview')"); await until("q('#pPrev').innerText.includes('G90') || q('#pCheck .bad')", 'post preview', 300);
   log('post check:', (await text('#pCheck')).replace(/\n+/g, ' | '));

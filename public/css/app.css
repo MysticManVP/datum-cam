@@ -166,6 +166,9 @@ table.grid tr.amber td { color: var(--yellow); }
 .pp-none { margin: 4px 14px 8px; font-size: 11.5px; color: var(--dim); } .pp-edit { width: 100%; min-width: 0; }
 .viewport-wrap { position: absolute; inset: 0; background: var(--viewport); }
 #viewport { position: absolute; inset: 0; }
+.cube-spot { position: absolute; z-index: 3; top: 16px; right: 406px; }
+@media (max-width: 1000px) { .cube-spot { right: 332px; } }
+.mwiz-open .cube-spot { display: none; }
 .panel { position: absolute; z-index: 5; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); box-shadow: var(--shadow); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .panel-head { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 12px; font-weight: 600; color: var(--text); background: var(--panel-head); flex: none; border-bottom: 1px solid var(--line); }
 .panel-head .sub { color: var(--dim); font-weight: 400; margin-left: auto; }
@@ -175,9 +178,10 @@ table.grid tr.amber td { color: var(--yellow); }
 .browser.collapsed .tree { display: none; }
 .browser.collapsed .chev { transform: rotate(-90deg); }
 #browserHead { cursor: pointer; }
+:root { --mid: calc(50% - 55px); } /* the middle of the open space between the two side panels */
 .props { top: 10px; right: 10px; bottom: 10px; width: 380px; }
 .chat { top: 10px; right: 10px; bottom: 10px; width: 360px; z-index: 7; }
-@media (max-width: 1000px) { .browser { width: 220px; } .props { width: 310px; } }
+@media (max-width: 1000px) { .browser { width: 220px; } .props { width: 310px; } :root { --mid: calc(50% - 45px); } }
 
 /* ---------- browser tree */
 .tree { overflow: auto; flex: 1; padding: 4px 4px 10px; }
@@ -190,6 +194,7 @@ table.grid tr.amber td { color: var(--yellow); }
 .node.sel .meta { color: var(--sel-ink); opacity: .75; }
 .node .acts { display: none; }
 .node:hover .acts, .node.sel .acts { display: flex; }
+.node.op.sel:not(:hover, :focus-within) .acts { display: none; } /* room for the whole name */
 .node .acts button { padding: 2px; color: inherit; }
 .state { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--dim); }
 .state.ok { background: var(--green); } .state.run { background: var(--accent); animation: pulse 1s infinite; } .state.err { background: var(--red); } .state.warn { background: var(--yellow); }
@@ -234,7 +239,7 @@ table.grid tr.amber td { color: var(--yellow); }
 .pts { font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--muted); max-height: 80px; overflow: auto; }
 
 /* ---------- viewport HUD: bottom navigation bar, legend, sim bar */
-.navbar { position: absolute; z-index: 4; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 3px; box-shadow: var(--shadow); }
+.navbar { position: absolute; z-index: 4; bottom: 12px; left: var(--mid); transform: translateX(-50%); display: flex; align-items: center; gap: 2px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 3px; box-shadow: var(--shadow); }
 .nav-sep { width: 1px; height: 18px; background: var(--line2); margin: 0 4px; }
 .viewcube, .view-toggles { display: flex; gap: 1px; }
 .viewcube button, .view-toggles button { font-size: 10.5px; padding: 3px 7px; background: transparent; border-color: transparent; color: var(--muted); border-radius: var(--r-sm); }
@@ -248,7 +253,7 @@ table.grid tr.amber td { color: var(--yellow); }
 .legend i.dash { background: repeating-linear-gradient(90deg, #ff5b5b 0 4px, transparent 4px 7px); }
 .pickbar { position: absolute; z-index: 6; top: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px solid var(--accent); border-radius: var(--r-md); padding: 5px 6px 5px 12px; box-shadow: var(--shadow); }
 .simbar:not(.on) { display: none !important; }
-.simbar { position: absolute; z-index: 6; bottom: 54px; left: 50%; transform: translateX(-50%); width: min(760px, calc(100% - 660px)); min-width: 420px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 6px 8px; box-shadow: var(--shadow); }
+.simbar { position: absolute; z-index: 6; bottom: 54px; left: var(--mid); transform: translateX(-50%); width: min(760px, calc(100% - 690px)); min-width: 420px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; background: var(--panel); border: 1px solid var(--line2); border-radius: var(--r-md); padding: 6px 8px; box-shadow: var(--shadow); }
 .simrow { flex-basis: 100%; height: 0; }
 .simbar input[type=range] { flex: 1; min-width: 80px; }
 .simbar button { white-space: nowrap; }
@@ -350,6 +355,7 @@ table.grid tr.amber td { color: var(--yellow); }
 .modal-foot { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--panel-head); }
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .modal .fields { padding: 0; grid-template-columns: 1fr 150px; }
+.modal .post-fields { grid-template-columns: 1fr 250px; }
 .modal h5 { margin: 14px 0 6px; font-size: 10.5px; font-weight: 600; color: var(--dim); letter-spacing: .05em; }
 .drop-zone { border: 1px dashed var(--line2); border-radius: var(--r-md); padding: 16px; text-align: center; color: var(--muted); cursor: pointer; }
 .drop-zone .ic { color: var(--accent); }
@@ -518,3 +524,7 @@ button .spinner { width: 12px; height: 12px; }
 details.more > summary { cursor: pointer; font-size: 12px; color: var(--muted); } details.more .box { margin: 8px 0; }
 .pin-row { display: flex; gap: 8px; padding: 7px 8px; margin: 5px 0; border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 12.5px; } .pin-row.on { border-color: var(--accent); } .pin-row small { display: block; color: var(--dim); font-size: 11.5px; line-height: 1.35; }
 .only-piece { display: flex; gap: 8px; margin: 8px 0 4px; font-size: 12.5px; cursor: pointer; } .only-piece input { width: 16px; height: 16px; margin: 1px 0 0; flex: 0 0 auto; } .only-piece small { display: block; color: var(--dim); font-size: 11px; line-height: 1.35; }
+
+.fx-dot.vise { background: #7d8794; }
+.with-btn { display: flex; align-items: center; justify-content: space-between; }
+.with-btn button { padding: 2px 8px; font-size: 11.5px; }

@@ -1,7 +1,7 @@
 // How hard is the cutter working? Follows a finished toolpath through the stock that is really there, and estimates the
 // cutting force, the bend and the stress of the tool from the depth and width it is buried in. Where that is too much for the
 // tool, the feed is held down there. Estimates, not measurements: good for finding the bad spots. No DOM.
-import { NEG } from './field.js';
+import { NEG, stamper } from './field.js';
 import { holderGeom } from '../tools.js';
 
 // kc: cutting pressure (N/mm²) for a 1 mm chip; it rises as chips get thinner (kc · h^-0.25)
@@ -32,8 +32,8 @@ export function cutterLoad(moves, { tool, grid: g, feeds, material, spindle = nu
   const rim = Math.max(R * 0.6, R - g.res); // a cell inside the edge: a finished wall the cutter only slides along is not being cut
   const col = (x, y) => { const i = Math.round((x - g.x0) / g.res), j = Math.round((y - g.y0) / g.res); return i < 0 || j < 0 || i >= g.nx || j >= g.ny ? NEG : g.data[j * g.nx + i]; };
   // stamping: cells under the cutter drop to its tip (its shape hardly matters for the load)
-  const n = Math.ceil(R / g.res), disc = []; for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) if (Math.hypot(i, j) * g.res <= R) disc.push(i, j);
-  const stamp = (x, y, z) => { const ci = Math.round((x - g.x0) / g.res), cj = Math.round((y - g.y0) / g.res); for (let q = 0; q < disc.length; q += 2) { const i = ci + disc[q], j = cj + disc[q + 1]; if (i >= 0 && j >= 0 && i < g.nx && j < g.ny && g.data[j * g.nx + i] > z) g.data[j * g.nx + i] = z; } };
+  const n = Math.ceil(R / g.res), disc = []; for (let j = -n; j <= n; j++) for (let i = -n; i <= n; i++) if (Math.hypot(i, j) * g.res <= R) disc.push(i, j, 0);
+  const stamp = stamper(g, disc);
   // load at (x, y, z) heading (ux, uy) with the given feed
   const loadAt = (x, y, z, ux, uy, feed) => {
     let worst = 0;

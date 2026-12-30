@@ -176,16 +176,15 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
   - **Test repairs:** simulates the job and lets the AI try up to two fixes for any conflicts. A fix can only change the operation with the problem.
 - **Job review** (**Ctrl+Shift+J**): time per operation, tool changes, the last simulation's findings and the part's holes and pockets. A green dot on **Review** means the current job has been simulated with no conflicts. The **job monitor** at the bottom of the Browser shows the same at a glance.
 - **Undo / redo** (**Ctrl+Z** / **Ctrl+Y**): up to 30 steps per project. **Recover** (in Job review) goes back to the autosave before your last edit, even after a restart.
-- **GPU replay:** a fast top-down preview of material removal with a scrub bar. It's a quick look only; use Simulate for gouge and collision checks.
 - **Search** (**Ctrl+K**): find any command, jump to an operation, or add a new one.
 
 ### Setups and programs
 
 - **Multiple setups per project**, each with its own stock, zero, clamps, operations and work offset (G54–G59). **Add flipped setup** turns the part over for side 2 and adds alignment pins.
 - **Side 2 starts from what side 1 left:** the block turns over with the part, and the picture, toolpaths, plan and simulation of a later setup all carry on from the earlier cuts.
-- **Leave out loose stock:** once a part is cut out of a bigger piece, the next setup can show just the part and what is still attached to it.
+- **Tabs and loose stock removed:** tick this once a part is cut out of a bigger piece, and the next setup can show just the part and what is still attached to it.
 - **Turn over with or without pins:** type in the alignment pins you own, and each one is checked against the part first.
-- **Post all setups** as one file per setup, or as a single file that pauses between them.
+- **Post all setups** as one file per setup, or as a single file that pauses between them. Files are named after the project (or part) and the setup, and the Post window shows the G-code and its check right away.
 - **Save each operation** as its own file, from the Post dialog. Names sort in the order to run them, such as `Bracket_02_Adaptive-Clearing_T1_6mm-flat.nc`, and a run-order sheet comes with them. Every file starts safely by itself: Z up, spindle on, spin-up wait.
 - **Operation templates:** save a set of operations and reuse it on a new part. Templates can be exported and imported.
 - **Pattern and mirror** any operation (grid, circle or mirror). Mirrored copies keep climb milling.
@@ -201,6 +200,10 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 - **Safe moves around every stop:** Z up before the spindle stops; after a pause Z up, spindle on, spin-up wait, over the part, then down. Between operations always up, across, then down.
 - **Zero-point wizard** that shows where to touch off and how to zero.
 - **Clamps and keep-out zones:** toolpaths hop over them and the simulation flags any hit.
+- **Vise:** pick a size or type your own, and say how deep it grips. The jaws are drawn on the stock, toolpaths stay clear of them, and you are told when the grip is too small, the vise doesn't open far enough or the jaws are in the way. The sizes in the list are typical ones, so measure yours.
+- **What holds the part:** the simulation tells you when an operation cuts the part loose, or leaves it on tabs or a thin skin.
+- **Missing tools:** when no tool in your library can make a hole, the plan says which drill or end mill would, and adds it with one click.
+- **Setup sheet:** one page per setup to print, with a drawing, the zero point, tools, operations, sizes to measure and boxes to fill in and sign. The job is checked first, and dangers are printed on it.
 - **Tool holders:** stickout and holder size per tool, with a warning (and a one-click fix) when the holder would hit the part, stock or clamps.
 - **Add tools from a store link:** paste where you bought them and the AI reads the sizes, including every cutter in a set. You check and correct them before anything is added. If a shop blocks the page, paste its description, or type the tool in.
 - **Your cutters only:** the AI plans with the tools in your library. It adds a cutter only when you tick *New cutters* or ask for one, and says what it left out otherwise.
@@ -216,6 +219,7 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 
 - **Results first:** the whole job is worked out in the background, so the finished stock and every problem are there without playing the simulation. Press <kbd>R</kbd> or click **See the finished result** at any time. If you change an operation while the result is open, it updates by itself.
 - **Smooth on modest PCs:** the simulation runs beside the app instead of blocking it, flat areas are drawn with few triangles, and nothing is redrawn while nothing moves. If a PC still can't keep up, detail is lowered only while things are moving. The cutting is just as exact on every PC.
+- **View cube:** click a face, edge or corner to look from there, or drag it to turn the view.
 - **Stock comparison:** colours the stock by material left or over-cut, with an **Add finishing passes** button.
 - **Simulation report** listing gouges, clamp hits and holder rubbing, with "Ask AI to fix" and **Resume from here** restart files.
 - **CAD-style display:** smooth curved walls, sharp flat faces and crisp feature edges. STEP and IGES parts use their real CAD face edges.
@@ -269,7 +273,8 @@ npx electron test/walkthrough.mjs --ai   # full job on the test part with a real
 | [`server/ai.js`](server/ai.js) | Bridge to the `claude` / `codex` / `agy` CLIs (subscription auth, images, JSON extraction) |
 | [`public/js/cam/`](public/js/cam/) | Toolpath engine: `field.js` geometry kernel, `strategies.js`, `link.js`, `features.js`, `worker.js` |
 | [`public/js/app.js`](public/js/app.js) | UI: browser tree, properties, dialogs, AI flows, simulation, job tools |
-| [`public/js/strategylab.js`](public/js/strategylab.js), [`replay.js`](public/js/replay.js), [`checks.js`](public/js/checks.js) | Strategy Lab, GPU replay, safety checks |
+| [`public/js/strategylab.js`](public/js/strategylab.js), [`checks.js`](public/js/checks.js) | Strategy Lab, safety checks |
+| [`cam/holding.js`](public/js/cam/holding.js), [`vise.js`](public/js/vise.js), [`toolhelp.js`](public/js/toolhelp.js), [`setupsheet.js`](public/js/setupsheet.js), [`viewcube.js`](public/js/viewcube.js) | What still holds the part, the vise, which tool is missing, the printed setup sheet, the view cube |
 | [`public/js/planfix.js`](public/js/planfix.js) | Plan check: scoring a simulated plan and the AI fix loop |
 | [`partcheck.js`](public/js/partcheck.js), [`autoplan.js`](public/js/autoplan.js), [`learn.js`](public/js/learn.js) | "Can I make this?", the plan without AI, and what is learned from the user |
 | [`cam/makeable.js`](public/js/cam/makeable.js), [`sides.js`](public/js/cam/sides.js), [`cadfeatures.js`](public/js/cam/cadfeatures.js), [`load.js`](public/js/cam/load.js) | What the cutters can reach, which sides to cut from, exact CAD shapes, cutter load |

@@ -6,12 +6,15 @@ import { leftoverReport, leftoverSpots } from './leftover.js';
 import { sweptBox } from '../checks.js';
 import { carryStart, cutMoves } from './carryover.js';
 import { holderGeom } from '../tools.js';
+import { Holding, holdIssue } from './holding.js';
 
+const LIGHT = new Set(['chamfer2d', 'engrave', 'trace', 'vcarve']); // these hardly push the part
 const INTENDED_CUT = new Set(['chamfer2d', 'engrave', 'vcarve', 'trace', 'slot', 'project', 'thread', 'drill', 'spot', 'bore', 'circular']);
 
 export class SimJob {
   // job: { stock, entries: [{ op: { id, type, name }, tool, moves, feeds, seconds }], before: [{ tool, moves }], rapid, fixtures, spindle,
   //        maxCells, memory (bytes for checkpoints, 0 = none), spots (true: also say where leftover stock is),
+  //        hold: { loops, thin }: also find out when nothing holds the part any more (see holding.js),
   //        carry: earlier setups' cuts (see carryover.js) }; tris: the part's triangles in setup coordinates
   // start: the carried-over stock, when it was already worked out for the same job
   constructor(job, tris, start) {
@@ -26,6 +29,7 @@ export class SimJob {
     this.idx = 0; this.ei = -1; this.t = 0;
     this.clamps = []; this.holder = []; this.shank = []; this.seen = new Set();
     this.points = []; this.quantum = 4e7; this.nextPoint = 0;
+    this.holding = null; this.steps = [];
     this.partZ = this.partRaw = null; // (nothing to compare when nothing is cut: only the starting stock is shown)
     if (job.entries.length) this.partHeights(tris);
   }
@@ -54,10 +58,11 @@ export class SimJob {
   // ---- the full run. Call until it returns true; each call works for about `ms`.
   run(ms = 30) {
     const { tl, core } = this, end = performance.now() + ms;
+    if (!this.holding && this.job.hold?.loops.length) { this.holding = new Holding(core, this.job.hold, this.job.fixtures); this.held0 = this.holding.state(); }
     while (this.idx < tl.length) {
       if (this.job.memory && core.work >= this.nextPoint) this._point();
       const s = tl.seg(this.idx);
-      if (s.ei !== this.ei) this._tool(s.ei);
+      if (s.ei !== this.ei) { this._held(); this._tool(s.ei); }
       if (!s.dwell) {
         if (s.cut) core.segment(s.a, s.b); else core.last = null;
         this._check(s, this.job.entries[s.ei]); // rapids too: a rapid through a clamp is the worst crash
@@ -65,9 +70,15 @@ export class SimJob {
       this.idx++;
       if ((this.idx & 15) === 0 && performance.now() > end) return false;
     }
-    this.t = tl.total;
+    this.t = tl.total; this._held();
     if (this.job.memory) this._point();
     return true;
+  }
+  // An operation is done: is the part still held?
+  _held() {
+    if (!this.holding || this.ei < 0 || this.held0 === 'none') return;
+    const { op } = this.job.entries[this.ei];
+    this.steps.push({ state: this.holding.state(), own: !!op.tabs, light: LIGHT.has(op.type), opId: op.id, t: this.idx ? this.tl.t1[this.idx - 1] : 0 });
   }
   _point() {
     this.points.push({ idx: this.idx, tiles: this.core.checkpoint() });
@@ -173,6 +184,7 @@ export class SimJob {
     const spots = job.spots ? leftoverSpots({ mask, excess, h: core.h, partZ: this.partRaw, nx, ny, rx, ry, xmin: stock.xmin, ymin: stock.ymin }) : null;
     const timing = { cut: 0, rapid: 0, dwell: 0 };
     for (let k = 0; k < tl.length; k++) timing[tl.pi[k] < 0 ? 'dwell' : job.entries[tl.ei[k]].moves[tl.mi[k]] !== 0 ? 'cut' : 'rapid'] += tl.t1[k] - tl.t0[k];
-    return { gouges, clamps: this.clamps, holder: this.holder, shank: this.shank, leftover: { walls, floors }, spots, timing, resolution: core.res };
+    const loose = holdIssue(this.held0 || 'none', this.steps), step = loose && this.steps[Math.max(0, loose.at)], hold = loose && { state: loose.state, later: loose.later, start: loose.at < 0, opId: step.opId, t: loose.at < 0 ? 0 : step.t };
+    return { gouges, hold, clamps: this.clamps, holder: this.holder, shank: this.shank, leftover: { walls, floors }, spots, timing, resolution: core.res };
   }
 }

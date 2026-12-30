@@ -1,4 +1,4 @@
-/* Command strip, job monitor, job review, Strategy Lab, search and GPU replay. Uses the theme colours from app.css. */
+/* Command strip, job monitor, job review, Strategy Lab and search. Uses the theme colours from app.css. */
 
 /* ---- command strip (between the ribbon and the workspace) */
 .command-strip { flex: none; display: flex; align-items: center; gap: 4px; padding: 5px 10px; background: var(--toolbar); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
@@ -46,12 +46,16 @@
 .review-kpi { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .review-kpi div { padding: 12px; background: var(--panel2); border: 1px solid var(--line); border-radius: var(--r-md); }
 .review-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.review details > summary { cursor: pointer; list-style: none; }
+.review details > summary span::before { content: "▸ "; color: var(--dim); }
+.review details[open] > summary span::before { content: "▾ "; }
+.review details .review-row .review-row, .review details > .review-row:not(summary) { padding: 4px 0 4px 16px; color: var(--muted); font-size: 12px; }
 .review-row b { font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
 .modal-foot:has(#revSim) { flex-wrap: wrap; }
 
-/* ---- Strategy Lab, search and replay dialogs */
-.lab-dialog, .job-search, .stock-film { background: var(--panel); color: var(--text); border: 1px solid var(--line2); border-radius: 12px; box-shadow: var(--shadow); }
-.lab-dialog::backdrop, .job-search::backdrop, .stock-film::backdrop { background: rgba(0, 0, 0, .55); }
+/* ---- Strategy Lab and search dialogs */
+.lab-dialog, .job-search { background: var(--panel); color: var(--text); border: 1px solid var(--line2); border-radius: 12px; box-shadow: var(--shadow); }
+.lab-dialog::backdrop, .job-search::backdrop { background: rgba(0, 0, 0, .55); }
 .lab-dialog { width: min(1300px, 94vw); max-height: 88vh; padding: 20px; }
 .lab-dialog header, .lab-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .lab-dialog small { color: var(--dim); font-size: 10px; letter-spacing: .08em; font-weight: 600; }
@@ -78,12 +82,6 @@
 .job-search .results button.current, .job-search .results button:hover { background: var(--accent-soft); color: var(--text); }
 .job-search .none { padding: 10px 12px; color: var(--dim); }
 
-.stock-film { width: min(940px, 90vw); padding: 16px; }
-.stock-film canvas { display: block; max-width: 100%; max-height: 57vh; margin: 14px auto; border-radius: 6px; }
-.stock-film header, .stock-film div { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.stock-film input { flex: 1; }
-.stock-film output { font: 13px 'IBM Plex Mono', monospace; }
-.stock-film p { color: var(--muted); font-size: 12px; }
 
 /* ---- Add Machine wizard */
 .mwiz { top: 10px; left: 10px; bottom: 10px; width: 430px; z-index: 8; }

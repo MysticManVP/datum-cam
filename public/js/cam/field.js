@@ -16,6 +16,38 @@ export function cloneGrid(g, data) {
   return { nx: g.nx, ny: g.ny, x0: g.x0, y0: g.y0, res: g.res, data: data || new Float32Array(g.data) };
 }
 
+// Lowers the grid under a cutter, stamp after stamp. fp: the cutter's cells [di, dj, height above the tip, ...].
+// under: heights where the stock ends below; a cell cut down to it is open (NEG).
+// Along a path nearly every cell was already lowered by the stamp before, so only the cells that can still change are looked at:
+// those the stamp before did not reach, or reached higher up. That holds as long as the tip is not lower than it was, and as
+// long as nothing raises the grid in between. The result is exactly the same as looking at every cell.
+export function stamper(g, fp, under = null) {
+  const { nx, ny, data, x0, y0, res } = g, all = Float64Array.from(fp);
+  let n = 0; for (let k = 0; k < all.length; k += 3) n = Math.max(n, Math.abs(all[k]), Math.abs(all[k + 1]));
+  const w = 2 * n + 1, at = new Float64Array(w * w).fill(Infinity); for (let k = 0; k < all.length; k += 3) at[(all[k + 1] + n) * w + all[k] + n] = all[k + 2];
+  const near = [], fresh = (di, dj) => near[(dj + 1) * 3 + di + 1] ??= (() => { // the cells that are new after moving over by (di, dj)
+    const out = [];
+    for (let k = 0; k < all.length; k += 3) {
+      const a = all[k] + di + n, b = all[k + 1] + dj + n;
+      if (a < 0 || b < 0 || a >= w || b >= w || all[k + 2] < at[b * w + a]) out.push(all[k], all[k + 1], all[k + 2]);
+    }
+    return Float64Array.from(out);
+  })();
+  let li = NaN, lj = 0, lz = 0;
+  return (x, y, z) => {
+    const ci = Math.round((x - x0) / res), cj = Math.round((y - y0) / res), di = ci - li, dj = cj - lj;
+    const cells = z >= lz && di >= -1 && di <= 1 && dj >= -1 && dj <= 1 ? fresh(di, dj) : all;
+    li = ci; lj = cj; lz = z;
+    const inside = ci >= n && cj >= n && ci < nx - n && cj < ny - n;
+    for (let k = 0; k < cells.length; k += 3) {
+      const i = ci + cells[k], j = cj + cells[k + 1];
+      if (!inside && (i < 0 || j < 0 || i >= nx || j >= ny)) continue;
+      const q = j * nx + i, h = z + cells[k + 2];
+      if (h < data[q]) data[q] = under && h <= under[q] + 1e-3 ? NEG : h;
+    }
+  };
+}
+
 // Top-down z-buffer of a triangle soup (9 floats per triangle). Triangle edges are also
 // sampled so thin vertical walls are never lost between grid nodes (gouge protection).
 export function buildHeightmap(tris, bounds, res) {

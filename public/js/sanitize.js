@@ -1,3 +1,4 @@
+import { cleanVise } from './vise.js';
 // Cleans data that comes from outside the running app (saved projects, project and bundle files, tool
 // libraries, AI answers) before it is used: numbers become numbers, names lose control characters and are
 // capped, ids are plain, unknown fields are dropped. The page also escapes what it shows; this is the second
@@ -89,7 +90,7 @@ export function cleanProject(p, { ops, newId, defaultStock, origins }) {
     id: safeId(su?.id) || newId(), name: cleanName(su?.name, 60) || 'Setup', workOffset: oneOf(su?.workOffset, WORK_OFFSETS, 'G54'),
     flipped: !!su?.flipped, rotation: nums(su?.rotation, 3, [0, 0, 0]), stock: cleanStock(su?.stock, defaultStock, origins),
     fixtures: cleanFixtures(su?.fixtures), placement: Array.isArray(su?.placement) ? nums(su.placement, 2, [0, 0]) : null,
-    selected: safeId(su?.selected) || 'setup', side: cleanSide(su?.side), coolant: oneOf(su?.coolant, COOLANTS, null), ops: opList(su?.ops),
+    selected: safeId(su?.selected) || 'setup', side: cleanSide(su?.side), coolant: oneOf(su?.coolant, COOLANTS, null), program: cleanName(su?.program, 60), held: !!su?.held, vise: cleanVise(su?.vise), ops: opList(su?.ops),
   }));
   return out;
 }
