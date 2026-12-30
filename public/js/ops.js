@@ -38,6 +38,7 @@ const threadHoleSel = [
 const holeSel = [
   { key: 'shortRoute', label: 'Shorten hole travel', tab: G, type: 'bool', def: false, help: 'Finds a shorter path between holes. The first and last hole stay the same.' },
   { key: 'holeSelect', label: 'Holes', tab: G, type: 'select', options: ['all detected', 'diameter range', 'picked points'], def: 'all detected' },
+  { key: 'holeDia', label: 'Size of picked holes', unit: 'mm', tab: G, def: 0, help: 'Only for picked points that are bored. 0 = the size of the tool' },
   { key: 'minDia', label: 'Min hole diameter', unit: 'mm', tab: G, def: 0 },
   { key: 'maxDia', label: 'Max hole diameter', unit: 'mm', tab: G, def: 1000 },
   { key: 'path', label: 'Picked hole centres', tab: G, type: 'points', def: [] },

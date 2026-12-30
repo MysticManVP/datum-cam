@@ -55,6 +55,8 @@ app.whenReady().then(async () => {
     await settle(800); return { said: (await run('window.seen')).join(' | '), found: await run("q('#simFound').textContent") };
   };
 
+  let r;
+  if (!process.argv.includes('--second')) { // --second: only the second half
   step('Plan both sides of a plate with a pocket on each');
   await drop(twoSided(), 'plate.stl'); await until("/plate/.test(q('#tree').innerText)", 'part'); await settle(1200);
   await search('Can I make this part'); await until("q('#pcSides')", 'the check'); await run("click('#pcSides')"); await until("q('#sdOk')"); await run("click('#sdOk')"); await until("q('#aSides')", 'plan dialog');
@@ -62,7 +64,7 @@ app.whenReady().then(async () => {
   await until("!q('.aitask') && q('#saOk')", 'both sides planned'); await run("click('#saOk')"); await settle(1000);
 
   step('Side 1 starts from a full block');
-  await toSetup('1 Top'); let r = await simulate(); console.log(r); assert.doesNotMatch(r.said, /Starting from/); await shot('1-side-1');
+  await toSetup('1 Top'); r = await simulate(); console.log(r); assert.doesNotMatch(r.said, /Starting from/); await shot('1-side-1');
 
   step('Side 2 starts from what side 1 left');
   await toSetup('2 Bottom'); r = await simulate(); console.log(r); assert.match(r.said, /Starting from what 1 Top left/); assert.doesNotMatch(r.said, /no toolpath|quarter turn/);
@@ -72,6 +74,49 @@ app.whenReady().then(async () => {
   step('An operation on side 1 without a toolpath is mentioned');
   await toSetup('1 Top'); await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Drill').click()"); await settle(2500);
   await toSetup('2 Bottom'); r = await simulate(); console.log(r); assert.match(r.said, /Starting from what 1 Top left/); assert.match(r.said, /1 Top: some operations have no toolpath/);
+
+  }
+
+  step('Turning the part over by hand turns the block over with it');
+  const setups = () => run("(() => { const p = JSON.parse(localStorage.getItem('datum.projects')); return JSON.parse(localStorage.getItem('datum.project.' + p.active)).setups; })()");
+  const field = (sel, v) => run(`(() => { const e = q('${sel}'); if (e.type === 'checkbox') e.checked = ${JSON.stringify(v)}; else e.value = ${JSON.stringify(v)}; for (const n of ['input', 'change']) e.dispatchEvent(new Event(n, { bubbles: true })); })()`);
+  const menu = async name => { await toSetup(name); if (!(await run("!!q('.setup-body')"))) await toSetup(name); await until("q('.setup-body')", 'setup menu'); }; // (a setup opens on the operation that was selected last)
+  const button = text => run(`[...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}).click()`);
+  await run("click('#simClose')").catch(() => {}); await run("click('#ptabAdd')"); await settle(800);
+  await drop(twoSided(), 'plate2.stl'); await until("/plate2/.test(q('#tree').innerText)", 'part'); await settle(1200);
+  await run("click('[data-mode=fixed]')"); await settle(400); for (const [id, v] of [['#sW', '120'], ['#sL', '80'], ['#sH', '25'], ['#sTop', '1']]) { await field(id, v); await settle(300); }
+  await run("click('[data-at=\"left,center\"]')"); await settle(1500); const one = (await setups())[0].stock;
+  const instant = async () => { await search('Instant plan'); await until("q('.aitask')", 'plan started'); await until("!q('.aitask')", 'plan'); await settle(1500); await run("q('#modal .primary')?.click()"); await settle(800); };
+  await instant(); assert.ok((await setups())[0].ops.some(o => o.type === 'contour2d'), 'side 1 cuts the outside');
+  await button('Add setup'); await until("/Setup 2/.test(q('#tree .active-setup')?.innerText)", 'setup 2'); await until("window.__still || true"); await settle(2500); await shot('3-new-setup');
+  await run("click('[data-turn=\"y,180\"]')"); await settle(3000); await shot('4-flipped');
+  let su = (await setups())[1]; console.log(JSON.stringify(su.stock)); assert.deepEqual(su.stock.fixed, [120, 80, 25]); assert.ok(Math.abs(su.stock.top - 9) < 1e-3, 'the 9 mm that was under the part is on top now: ' + su.stock.top);
+  assert.ok(Math.abs(su.stock.at[0] - (120 - 60 - one.at[0])) < 1e-3, 'and the part is near the other end'); assert.match(await run("q('.setup-body').innerText"), /same block as Setup 1/i);
+
+  step('Side 2 is planned from what is left');
+  await instant(); su = (await setups())[1]; const names = su.ops.map(o => o.type + ' ' + o.name); console.log(names); assert.ok(names.some(n => /^face/.test(n))); assert.ok(!names.some(n => /^contour2d/.test(n)), 'the outside is not cut again');
+  await run("q('#simClose')?.click()"); r = await simulate(); console.log(r); assert.match(r.said, /Starting from what Setup 1 left/); await run("click('#simClose')");
+
+  step('Loose stock can be left out');
+  await menu('Setup 2'); await run("window.seen = []; q('#sOnly').click()"); await until("window.seen.some(t => /Nothing is loose|Left out the loose stock/.test(t))", 'loose stock'); await settle(2500);
+  let last = (await run('window.seen')).join(' | '); console.log(last.slice(-300)); assert.match(last, /Nothing is loose/, 'the 9 mm web still holds it'); assert.equal((await setups())[1].stock.only, undefined);
+  await menu('Setup 1'); await field('#sH', '17'); await settle(400); await field('#sTop', '1'); await settle(400); await instant(); // 1 mm left below, cut right through next
+  await run(`(() => { const o = [...document.querySelectorAll('#tree .nm, #tree .op')].find(e => /Cut out/.test(e.textContent)); o.click(); })()`); await settle(500);
+  await run("[...document.querySelectorAll('.tab')].find(t => t.dataset.t === 'Heights')?.click()"); await settle(300);
+  await run(`(() => { const l = [...document.querySelectorAll('.props-body label')].find(e => /^Bottom/.test(e.textContent)); const i = l.nextElementSibling.querySelector('input') || l.nextElementSibling; i.value = '-1.5'; i.dispatchEvent(new Event('change', { bubbles: true })); })()`); await settle(9000);
+  await menu('Setup 2'); await settle(1500); await run("window.seen = []; q('#sOnly').click()"); await until("window.seen.some(t => /Nothing is loose|Left out the loose stock/.test(t))", 'loose stock'); await settle(3000);
+  su = (await setups())[1]; console.log(await run('window.seen'), JSON.stringify(su.stock)); assert.equal(su.stock.only, true); assert.deepEqual(su.stock.fixed.slice(0, 2), [60, 40], 'only the part is left, to size'); await shot('6-only-part');
+  await run("q('#sOnly').click()"); await settle(1500); assert.deepEqual((await setups())[1].stock.fixed, [120, 80, 17], 'and back');
+
+  step('Flip with pins, checked first, and without');
+  await toSetup('Setup 1'); await button('Add flipped setup'); await until("q('#fPins')", 'flip dialog'); assert.equal(await run("q('#fPins').checked"), false, 'pins are optional'); assert.equal(await run("q('#fOk').disabled"), false);
+  await field('#fPins', true); assert.equal(await run("q('#fOk').disabled"), true); await field('#fDepth', '3'); await field('#fOwn', '4, 6, 20'); await settle(300);
+  const pinText = await run("q('#fCheck').innerText"); console.log(pinText.replace(/\n+/g, ' | ')); await shot('5-pins'); assert.match(pinText, /fits/); assert.match(pinText, /20 mm doesn’t fit/);
+  await run("click('#fOk')"); await until("q('#flClose')", 'flipped setup'); await run("click('#flClose')"); await settle(2500);
+  let all = await setups(); assert.match(all[0].ops[0].name, /^Pin holes/); assert.equal(all.length, 3); assert.ok(all[2].flipped); assert.ok(Math.abs(all[2].stock.top - 1) < 1e-3);
+  await toSetup('Setup 1'); assert.ok(await run("!/err/.test(q('#tree .op .st, #tree .st')?.className || '')"), 'the pin holes have a toolpath');
+  await button('Add flipped setup'); await until("q('#fPins')"); assert.equal(await run("q('#fPins').checked"), true, 'remembered'); await field('#fPins', false); await run("click('#fOk')"); await until("q('#flClose')", 'flipped without pins'); await run("click('#flClose')"); await settle(1500);
+  all = await setups(); assert.equal(all.length, 4); assert.equal(all[0].ops.filter(o => /^Pin holes/.test(o.name)).length, 1, 'no more pin holes');
 
   assert.deepEqual(errors, [], 'no page errors');
   console.log('desktop sides test passed');

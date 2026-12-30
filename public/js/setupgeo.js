@@ -32,6 +32,24 @@ export function stockAround(b, s) {
   const [l, r, f, k] = Array.isArray(s.sides) ? s.sides.map(Number) : [0, 0, 0, 0].fill(Number(s.side) || 0);
   return { xmin: b.xmin - l, xmax: b.xmax + r, ymin: b.ymin - f, ymax: b.ymax + k, zmin: b.zmin - (Number(s.bottom) || 0), zmax: top };
 }
+// The same block of material seen from a setup where the part is turned another way.
+// s: the stock settings there; rel: { M, t, partSize } from cam/carryover.js between(); size: the part's size here.
+// box: only this piece of the block, in the coordinates of that setup. Returns what changes in the settings here: { mode, fixed, top, at, sides }.
+export function turnStock(s, rel, size, box = null) {
+  const [xmax, ymax, zmax] = rel.partSize, b = box || stockAround({ xmin: 0, ymin: 0, zmin: 0, xmax, ymax, zmax }, s);
+  const lo = [b.xmin, b.ymin, b.zmin], hi = [b.xmax, b.ymax, b.zmax], r4 = v => Math.round(v * 1e4) / 1e4 || 0;
+  const ends = rel.M.map((row, i) => { const j = row.findIndex(v => v), p = row[j] * lo[j] + rel.t[i], q = row[j] * hi[j] + rel.t[i]; return [Math.min(p, q), Math.max(p, q)]; });
+  return { mode: 'fixed', fixed: ends.map(([p, q]) => r4(q - p)), top: r4(ends[2][1] - size[2]), at: [r4(-ends[0][0]), r4(-ends[1][0])], sides: null };
+}
+// A box read from a grid is up to a cell off: its edges go to the part's or the block's own where those are that close, and never inside the part.
+export function snapBox(box, part, block, near = 0.35) {
+  const out = { ...box };
+  for (const k of Object.keys(out)) {
+    const low = k.endsWith('min'), to = [part[k], block[k]].filter(v => Math.abs(v - out[k]) <= near).sort((a, b) => Math.abs(a - out[k]) - Math.abs(b - out[k]))[0];
+    out[k] = to ?? (low ? Math.min(out[k], part[k]) : Math.max(out[k], part[k]));
+  }
+  return out;
+}
 export const marginsOf = (b, box) => ({ left: b.xmin - box.xmin, right: box.xmax - b.xmax, front: b.ymin - box.ymin, back: box.ymax - b.ymax });
 // Free room when the stock has a fixed size: [x, y], negative = the part does not fit
 export const freeRoom = (b, s) => [Number(s.fixed[0]) - (b.xmax - b.xmin), Number(s.fixed[1]) - (b.ymax - b.ymin)];

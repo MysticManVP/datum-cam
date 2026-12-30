@@ -15,6 +15,8 @@
 //    bottom edge of the side faces where material exists, and vertical corner edges where the corner is still full height.
 // Heights at or below zmin are through-cuts (clamped to zmin, no material).
 //
+// opts.floor (stock cut into from below): height of the underside per node; notches and corners end there instead of at zmin.
+//
 // opts: { zmin, zmax, threshold, minWall, minLength=3, minSegments=6, maxStd=0.15, offX, offY, boundary=true,
 //         bottom=true, maxSegments=250000, smooth=6 }
 
@@ -46,6 +48,7 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
   };
   const H = k => (h[k] < zmin ? zmin : h[k]);
   const solid = k => h[k] > zmin + 1e-3;
+  const foot = k => opts.floor ? opts.floor[k] : zmin;
 
   // ---- interior wall rims
   if (table.length < 2 * nx * ny) table = new Int32Array(2 * nx * ny).fill(-1);
@@ -258,8 +261,8 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
       if (sa && sb) {
         if (Math.abs(ha - hb) >= minWall) { add(xa, ya, ha, xm, ym, ha); add(xm, ym, ha, xm, ym, hb); add(xm, ym, hb, xb, yb, hb); }
         else add(xa, ya, ha, xb, yb, hb);
-      } else if (sa) { add(xa, ya, ha, xm, ym, ha); add(xm, ym, ha, xm, ym, zmin); } // edge of a through-cut notch
-      else { add(xm, ym, zmin, xm, ym, hb); add(xm, ym, hb, xb, yb, hb); }
+      } else if (sa) { add(xa, ya, ha, xm, ym, ha); if (opts.notch !== false) add(xm, ym, ha, xm, ym, foot(ka)); } // edge of a through-cut notch
+      else { if (opts.notch !== false) add(xm, ym, foot(kb), xm, ym, hb); add(xm, ym, hb, xb, yb, hb); }
     };
     for (mode = 0; mode < 2; mode++) {
       if ((mode === 0 && !boundary) || (mode === 1 && !bottom)) continue;
@@ -268,11 +271,22 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
       for (let i = nx - 1; i > 0; i--) step(i, ny - 1, i - 1, ny - 1); flush();
       for (let j = ny - 1; j > 0; j--) step(0, j, 0, j - 1); flush();
     }
-    if (bottom) { // vertical corner edges where the corner is still (nearly) full height
+    if (bottom || opts.floor) { // vertical corner edges where the corner is still (nearly) full height
       const xa = x0, xb = x0 + (nx - 1) * dx, ya = y0, yb = y0 + (ny - 1) * dy;
-      const corner = (x, y, k) => { if (solid(k) && H(k) >= zmax - minWall) push(x, y, H(k), x, y, zmin); };
+      const corner = (x, y, k) => { if (solid(k) && H(k) >= zmax - minWall) push(x, y, H(k), x, y, foot(k)); };
       corner(xa, ya, 0); corner(xb, ya, nx - 1); corner(xb, yb, nx * ny - 1); corner(xa, yb, (ny - 1) * nx);
     }
   }
   return out.slice(0, n);
+}
+// All the edges of a simulated stock (cam/stockcore.js): those of the top and, where earlier setups cut up from below, those
+// of the underside, which is the same thing upside down (core.under, kept up to date by buildChunk).
+export function stockEdges(core) {
+  const { h, nx, ny, rx, ry, stock: s, dx, dy, floor, under: u } = core;
+  if (!floor || !u) return extractSimEdges(h, nx, ny, s.xmin, s.ymin, rx, ry, { zmin: s.zmin, zmax: s.zmax, offX: dx, offY: dy });
+  const top = extractSimEdges(h, nx, ny, s.xmin, s.ymin, rx, ry, { zmin: s.zmin, zmax: s.zmax, offX: dx, offY: dy, bottom: false, floor });
+  const low = extractSimEdges(u.h, nx, ny, s.xmin, s.ymin, rx, ry, { zmin: u.stock.zmin, zmax: u.stock.zmax, offX: u.dx, offY: u.dy, bottom: false, notch: false, smooth: 40 }); // (no cutter to say where a round wall is exactly: smoother)
+  const out = new Float32Array(top.length + low.length); out.set(top); out.set(low, top.length);
+  for (let q = top.length + 2; q < out.length; q += 3) out[q] = -out[q];
+  return out;
 }

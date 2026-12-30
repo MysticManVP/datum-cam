@@ -21,11 +21,13 @@ export class SimJob {
     this.start = start !== undefined ? start : job.carry?.length ? carryStart(core, job.carry, job.maxCells) : null;
     if (this.start) core.start(this.start.top, this.start.floor);
     this.types = job.entries.map(e => INTENDED_CUT.has(e.op.type));
-    this.intended = k => { const e = core.owner[k]; return e >= 0 && this.types[e]; };
+    // (what an earlier setup cut into the part, a chamfer say, is not this job's gouge)
+    this.intended = k => { const e = core.owner[k]; return e >= 0 ? this.types[e] : !!this.start && this.partZ[k] - core.h[k] > 0.05; };
     this.idx = 0; this.ei = -1; this.t = 0;
     this.clamps = []; this.holder = []; this.shank = []; this.seen = new Set();
     this.points = []; this.quantum = 4e7; this.nextPoint = 0;
-    this.partHeights(tris);
+    this.partZ = this.partRaw = null; // (nothing to compare when nothing is cut: only the starting stock is shown)
+    if (job.entries.length) this.partHeights(tris);
   }
 
   // Part height under each cell, exact (partRaw) and as the minimum within ~0.4 mm (partZ): small sideways differences at
@@ -149,6 +151,7 @@ export class SimJob {
 
   // Findings of the finished job (call after run() is done).
   report() {
+    if (!this.job.entries.length) return { gouges: new Map(), clamps: [], holder: [], shank: [], leftover: { walls: { maxMm: 0, cells: 0 }, floors: { maxMm: 0, cells: 0 } }, spots: null, timing: { cut: 0, rapid: 0, dwell: 0 }, resolution: this.core.res };
     const { core, partZ, tl, job } = this, { nx, ny, rx, ry, stock } = core, gouges = new Map();
     for (let k = 0; k < core.h.length; k++) {
       const d = partZ[k] - (core.floor ? Math.max(core.h[k], core.floor[k]) : core.h[k]); // nothing was below the floor to cut

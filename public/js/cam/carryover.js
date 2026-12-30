@@ -103,6 +103,8 @@ export function carryStart(core, setups, maxCells) {
       if (up) { const z = up(l, w); if (z > s.zmin) take(k, s.zmin, z); }
     }
   }
+  const only = (setups || []).find(su => su.only)?.only;
+  if (only) keepAttached(core, top, floor, only);
   let any = false;
   for (let k = 0; k < n; k++) {
     if (top[k] <= floor[k] + EPS) { top[k] = s.zmin; floor[k] = s.zmax; any = true; } // open right through: nothing left here
@@ -111,9 +113,47 @@ export function carryStart(core, setups, maxCells) {
   return any ? { top, floor } : null;
 }
 
+// Leaves only the piece the part is in: what is not attached to it any more is taken away, as the user does by hand.
+// loops: the part's outline from above [[x, y], …]; thin: tabs up to this thick beside the part count as cut.
+export function keepAttached(core, top, floor, { loops, thin = 0 }) {
+  const { nx, ny, rx, ry, stock: s } = core, n = nx * ny, part = new Uint8Array(n), seen = new Uint8Array(n), todo = [];
+  for (let j = 0; j < ny; j++) { // the cells inside the outline, row by row
+    const y = s.ymin + j * ry + 1e-5, cuts = [];
+    for (const l of loops) for (let i = 0; i < l.length; i++) {
+      const [ax, ay] = l[i], [bx, by] = l[(i + 1) % l.length];
+      if ((ay > y) !== (by > y)) cuts.push(ax + (bx - ax) * (y - ay) / (by - ay));
+    }
+    cuts.sort((a, b) => a - b);
+    for (let c = 0; c + 1 < cuts.length; c += 2) for (let i = Math.max(0, Math.ceil((cuts[c] - s.xmin) / rx)), e = Math.min(nx - 1, Math.floor((cuts[c + 1] - s.xmin) / rx)); i <= e; i++) part[j * nx + i] = 1;
+  }
+  const solid = k => top[k] > floor[k] + EPS, tab = k => !part[k] && top[k] - floor[k] <= thin && (top[k] < s.zmax - EPS || floor[k] > s.zmin + EPS);
+  for (let k = 0; k < n; k++) if (part[k] && solid(k)) { seen[k] = 1; todo.push(k); }
+  if (!todo.length) return;
+  while (todo.length) {
+    const k = todo.pop(), i = k % nx;
+    for (const q of [i ? k - 1 : -1, i < nx - 1 ? k + 1 : -1, k - nx, k + nx]) {
+      if (q < 0 || q >= n || seen[q] || !solid(q) || tab(q) || Math.min(top[k], top[q]) - Math.max(floor[k], floor[q]) < 0.05) continue;
+      seen[q] = 1; todo.push(q);
+    }
+  }
+  for (let k = 0; k < n; k++) if (!seen[k]) { top[k] = s.zmin; floor[k] = s.zmax; }
+}
+
+// The box around what is left of the block, or null when nothing was taken off.
+export function pieceBox(core, start) {
+  if (!start) return null;
+  const { nx, ny, rx, ry, stock: s } = core, b = { xmin: Infinity, ymin: Infinity, zmin: Infinity, xmax: -Infinity, ymax: -Infinity, zmax: -Infinity };
+  for (let j = 0, k = 0; j < ny; j++) for (let i = 0; i < nx; i++, k++) {
+    if (!(start.top[k] > start.floor[k] + EPS)) continue;
+    const x = s.xmin + i * rx, y = s.ymin + j * ry;
+    b.xmin = Math.min(b.xmin, x); b.xmax = Math.max(b.xmax, x); b.ymin = Math.min(b.ymin, y); b.ymax = Math.max(b.ymax, y); b.zmin = Math.min(b.zmin, start.floor[k]); b.zmax = Math.max(b.zmax, start.top[k]);
+  }
+  return b.xmax > b.xmin ? b : null;
+}
+
 // A number for each toolpath array, so a key changes when an operation is generated again.
 const ids = new WeakMap();
 let last = 0;
 const identity = o => { if (!ids.has(o)) ids.set(o, ++last); return ids.get(o); };
 // Everything the carried stock is made from.
-export const carryKey = setups => setups.length ? JSON.stringify(setups.map(su => [su.stock, su.M, su.t, su.ops.map(o => [o.tool, identity(o.moves)])])) : '';
+export const carryKey = setups => setups.length ? JSON.stringify(setups.map(su => [su.stock, su.M, su.t, su.ops.map(o => [o.tool, identity(o.moves)]), su.only])) : '';

@@ -1172,7 +1172,7 @@ function holeList(ctx) {
   if (q.holeSelect === 'picked points') {
     return (q.path || []).map(p => {
       const h = sample(H, p[0], p[1]);
-      return { x: +p[0], y: +p[1], diameter: tool.diameter, top: q.top ?? (h > NEG ? h : stock.zmax), bottom: q.bottom ?? part.zmin, through: q.bottom == null };
+      return { x: +p[0], y: +p[1], diameter: Number(q.holeDia) > 0 ? Number(q.holeDia) : tool.diameter, top: q.top ?? (h > NEG ? h : stock.zmax), bottom: q.bottom ?? part.zmin, through: q.bottom == null };
     });
   }
   let holes = ctx.holes || (ctx.holes = ctx.findHoles ? ctx.findHoles() : refineHoles(detectHoles(H, part), ctx.tris));

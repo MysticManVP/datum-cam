@@ -8,6 +8,7 @@ node_modules/
 *.pem
 # user data: machine models, parts, generated G-code
 user-data/
+*.datum.json
 *.nc
 *.gcode
 *.tap

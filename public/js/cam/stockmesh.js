@@ -90,10 +90,64 @@ function flatBlock(core, i0, j0, opts) {
   return true;
 }
 
-// One chunk as { a, b, rect, pos, nor, col, idx, under }, or { a, b, empty } where everything is cut away.
+// ---- the underside, where earlier sides cut up from below (core.floor). Seen upside down it is a height map like the
+// top, so the same code draws it: heights are -floor, and a cell that is open right through is a hole in both.
+function underOf(core) {
+  if (core.under) return core.under;
+  const { nx, ny, rx, ry, stock: s } = core, n = nx * ny, none = new Float32Array(n);
+  return core.under = { nx, ny, rx, ry, stock: { ...s, zmin: -s.zmax, zmax: -s.zmin }, h: new Float32Array(n), dx: new Float32Array(n), dy: new Float32Array(n), wnx: none, wny: none, of: core };
+}
+// Brings the cells of a chunk, and those around it that it looks at, up to date.
+function syncUnder(core, a, b) {
+  const u = underOf(core), { nx, ny, h, floor, dx, dy, stock: { zmin, zmax } } = core, m = EDGE + 2;
+  const i0 = Math.max(0, a * CHUNK - m), i1 = Math.min(nx - 1, (a + 1) * CHUNK + m), j0 = Math.max(0, b * CHUNK - m), j1 = Math.min(ny - 1, (b + 1) * CHUNK + m);
+  for (let j = j0; j <= j1; j++) for (let k = j * nx + i0, e = j * nx + i1; k <= e; k++) {
+    if (h[k] <= zmin + 1e-3) { u.h[k] = -zmax; u.dx[k] = dx[k]; u.dy[k] = dy[k]; } // a hole: its rim is where the top has it
+    else { u.h[k] = -floor[k]; u.dx[k] = u.dy[k] = 0; }
+  }
+  return u;
+}
+// Where the wall of a hole ends: at the underside beside it. Top and underside meet there.
+function rimZ(core, k) {
+  const { nx, ny, h, floor, stock: { zmin } } = core, i = k % nx, j = (k - i) / nx;
+  let z = Infinity;
+  for (let v = Math.max(0, j - 1); v <= Math.min(ny - 1, j + 1); v++) for (let u = Math.max(0, i - 1); u <= Math.min(nx - 1, i + 1); u++) { const q = v * nx + u; if (h[q] > zmin + 1e-3 && floor[q] < z) z = floor[q]; }
+  return z === Infinity ? zmin : z;
+}
+// Which way a carried-over wall faces: no cutter told us, so read it from the heights a few cells around.
+const WIDE = 4;
+function wideDir(core, i, j, lo) {
+  const { h, nx, ny } = core;
+  let gx = 0, gy = 0;
+  for (let v = -WIDE; v <= WIDE; v++) for (let u = -WIDE; u <= WIDE; u++) {
+    if (u * u + v * v > WIDE * WIDE + 1) continue;
+    const z = Math.max(lo, h[Math.max(0, Math.min(ny - 1, j + v)) * nx + Math.max(0, Math.min(nx - 1, i + u))]);
+    gx -= u * z; gy -= v * z;
+  }
+  const l = Math.sqrt(gx * gx + gy * gy) || 1;
+  blend[0] = gx / l; blend[1] = gy / l;
+  return blend;
+}
+
+// One chunk as { a, b, rect, pos, nor, col, idx, under, below }, or { a, b, empty } where everything is cut away.
+// under: the flat underside with its holes, or null for a plain rectangle. below: the underside as { pos, nor, col, idx }
+// where earlier sides cut into it (then under is not used).
 // partZ: finished-part height under a cell, or null. compare: colour by distance from the part; excess: leftover mm per cell.
 // intended(k): the operation there cuts into the part on purpose.
 export function buildChunk(core, a, b, opts = {}) {
+  if (core.floor) {
+    const top = surface(core, a, b, opts, core); if (top.empty) return top;
+    const m = surface(syncUnder(core, a, b), a, b, {}, core), { pos, nor, idx } = m; // turn it back the right way up
+    for (let q = 2; q < pos.length; q += 3) pos[q] = -pos[q];
+    for (let q = 2; q < nor.length; q += 4) nor[q] = -nor[q];
+    for (let q = 0; q < idx.length; q += 3) { const v = idx[q]; idx[q] = idx[q + 1]; idx[q + 1] = v; }
+    return { ...top, under: null, below: { pos, nor, col: m.col, idx } };
+  }
+  return surface(core, a, b, opts, null);
+}
+// carved: the stock, when its underside is not flat (core is then that stock or its underside)
+function surface(core, a, b, opts, carved) {
+  const under = carved && carved !== core;
   const { h, dx, dy, wnx, wny, nx, ny, rx, ry, stock } = core;
   const i0 = a * CHUNK, j0 = b * CHUNK, w = Math.min(CHUNK, nx - 1 - i0), d = Math.min(CHUNK, ny - 1 - j0); // cells
   const zmin = stock.zmin, kx = 1 / (8 * rx), ky = 1 / (8 * ry);
@@ -102,7 +156,7 @@ export function buildChunk(core, a, b, opts = {}) {
     const j = j0 + v, jm = j > 0 ? j - 1 : 0, jp = j < ny - 1 ? j + 1 : ny - 1, rm = jm * nx, r0 = j * nx, rp = jp * nx;
     for (let u = 0; u <= w; u++) {
       const i = i0 + u, k = r0 + i, q = v * S + u, hk = h[k], hole = hk <= zmin + 1e-3;
-      X[q] = stock.xmin + i * rx + dx[k]; Y[q] = stock.ymin + j * ry + dy[k]; Z[q] = hole ? zmin : hk;
+      X[q] = stock.xmin + i * rx + dx[k]; Y[q] = stock.ymin + j * ry + dy[k]; Z[q] = hole ? carved ? under ? -rimZ(carved, k) : rimZ(carved, k) : zmin : hk;
       HOLE[q] = hole ? 1 : 0; if (hole) holes = true; else solid = true;
       const c = cellColour(core, k, opts);
       COL[q] = packed(c, hole);
@@ -114,6 +168,14 @@ export function buildChunk(core, a, b, opts = {}) {
         continue;
       }
       PLAIN[q] = 0;
+      if (carved) {
+        if (hole) { NX[q] = 0; NY[q] = 0; NZ[q] = 1; if (under) continue; }
+        else { // beside a hole the wall goes down to the underside here, and belongs to the top
+          const to = under ? hk : Math.min(hk, carved.floor[k]), open = zmin + 1e-3;
+          if (a00 <= open) a00 = to; if (a10 <= open) a10 = to; if (a20 <= open) a20 = to; if (a01 <= open) a01 = to;
+          if (a21 <= open) a21 = to; if (a02 <= open) a02 = to; if (a12 <= open) a12 = to; if (a22 <= open) a22 = to;
+        }
+      }
       if (a00 < zmin) a00 = zmin; if (a10 < zmin) a10 = zmin; if (a20 < zmin) a20 = zmin; if (a01 < zmin) a01 = zmin;
       if (a21 < zmin) a21 = zmin; if (a02 < zmin) a02 = zmin; if (a12 < zmin) a12 = zmin; if (a22 < zmin) a22 = zmin;
       const gx = ((a20 + 2 * a21 + a22) - (a00 + 2 * a01 + a02)) * kx * (ip > im ? 2 / (ip - im) : 1);
@@ -127,6 +189,7 @@ export function buildChunk(core, a, b, opts = {}) {
         else for (const o of [r0 + im, r0 + ip, rm + i, rp + i, rm + im, rm + ip, rp + im, rp + ip]) if (wnx[o] !== 0 || wny[o] !== 0) { wk = o; break; }
       }
       if (wk >= 0 && wnx[wk] * gx + wny[wk] * gy <= 0) { const m = Math.sqrt(1 - il * il), u = wallDir(core, wk); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = il; }
+      else if (carved && il < 0.3 && wk < 0) { const m = Math.sqrt(1 - il * il), u = wideDir(core, i, j, zmin); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = il; }
       else { NX[q] = -gx * il; NY[q] = -gy * il; NZ[q] = il; }
     }
   }
@@ -224,7 +287,7 @@ export function buildChunk(core, a, b, opts = {}) {
     col[m] = COL[q];
   }
   const rect = [stock.xmin + i0 * rx, stock.ymin + j0 * ry, stock.xmin + (i0 + w) * rx, stock.ymin + (j0 + d) * ry];
-  return { a, b, rect, pos, nor, col: new Uint8Array(col.buffer), idx: outI.slice(0, ni), under: holes ? underside(w, d) : null };
+  return { a, b, rect, pos, nor, col: new Uint8Array(col.buffer), idx: outI.slice(0, ni), under: holes && !carved ? underside(w, d) : null };
 }
 
 // The underside of a chunk with holes in it: runs of solid cells merged into strips. Points as [x, y, solid].
@@ -247,6 +310,7 @@ function underside(w, d) {
 // The four outside walls, as { pos, nor, col, idx }: each border point joined to the bottom edge below it.
 // Same points and colours as the top surface along the border.
 export function buildWalls(core, opts = {}) {
+  if (core.floor) return carvedWalls(core, opts);
   const { nx, ny, stock, h, dx, dy } = core, { zmin } = stock, pos = [], nor = [], col = [], idx = [];
   // direction, points along it, cell of point m, and the block of EDGE cells behind points m … m + EDGE
   const sides = [
@@ -265,6 +329,41 @@ export function buildWalls(core, opts = {}) {
     for (let m = 0; m < n - 1;) {
       const b = m % EDGE === 0 && block(m), s = b && flatBlock(core, b[0], b[1], opts) ? EDGE : 1;
       m += s; add(m);
+    }
+  }
+  return { pos: new Float32Array(pos), nor: new Int16Array(nor), col: new Uint8Array(col), idx: new Uint32Array(idx) };
+}
+// The outside walls when the underside is not flat: from the top surface down to the underside, each with its own points
+// (the same ones as the chunks have there). Call after the chunks: they bring the underside up to date.
+function carvedWalls(core, opts) {
+  const { nx, ny, rx, ry, stock, h, floor, dx, dy } = core, { zmin } = stock, u = underOf(core), pos = [], nor = [], col = [], idx = [];
+  const sides = [
+    [0, -1, nx, m => m, m => [m, 0]], [1, 0, ny, m => m * nx + nx - 1, m => (nx - 1) % EDGE ? null : [nx - 1 - EDGE, m]],
+    [0, 1, nx, m => (ny - 1) * nx + m, m => (ny - 1) % EDGE ? null : [m, ny - 1 - EDGE]], [-1, 0, ny, m => m * nx, m => [0, m]],
+  ];
+  for (const [sx, sy, n, at, block] of sides) {
+    const out = sx - sy > 0, face = (a, b, c) => out ? idx.push(a, b, c) : idx.push(a, c, b); // facing outwards
+    const add = (m, low) => {
+      const k = at(m), i = k % nx, j = (k - i) / nx, hole = h[k] <= zmin + 1e-3, c = cellColour(core, k, opts), v = pos.length / 3, own = hole || !low;
+      pos.push(stock.xmin + i * rx + (own ? dx[k] : 0), stock.ymin + j * ry + (own ? dy[k] : 0), hole ? rimZ(core, k) : low ? floor[k] : h[k]);
+      nor.push(sx * 32767, sy * 32767, 0, 0); col.push(c[0] + 0.5, c[1] + 0.5, c[2] + 0.5, hole ? 0 : 255);
+      return v;
+    };
+    let t = add(0, false), l = add(0, true);
+    for (let m = 0; m < n - 1;) {
+      const b = m % EDGE === 0 && m + EDGE <= n - 1 && block(m), st = b && flatBlock(core, b[0], b[1], opts) ? EDGE : 1, sb = b && flatBlock(u, b[0], b[1], {}) ? EDGE : 1;
+      if (st === sb) { m += st; const v = add(m, false), w = add(m, true); face(t, l, v); face(v, l, w); t = v; l = w; continue; }
+      // one side is a straight line, the other is not: a level row of points between them keeps the faces from folding over
+      const line = st === EDGE, from = pos.length / 3, own = [line ? l : t]; let far = line ? -Infinity : Infinity;
+      for (let q = 1; q <= EDGE; q++) own.push(add(m + q, line));
+      for (const v of own) far = line ? Math.max(far, pos[3 * v + 2]) : Math.min(far, pos[3 * v + 2]);
+      const straight = line ? t : l, next = add(m + EDGE, !line), z = (far + pos[3 * straight + 2]) / 2, row = [];
+      for (let q = 1; q < EDGE; q++) { const k = at(m + q), i = k % nx, c = 4 * (from + q - 1); row.push(pos.length / 3); pos.push(stock.xmin + i * rx, stock.ymin + (k - i) / nx * ry, z); nor.push(sx * 32767, sy * 32767, 0, 0); col.push(col[c], col[c + 1], col[c + 2], 255); }
+      const strip = (a, b, c) => line ? face(a, b, c) : face(a, c, b); // (upside down when the lower side is the straight one)
+      strip(straight, own[0], row[0]); strip(straight, row[EDGE - 2], next); strip(row[EDGE - 2], own[EDGE], next);
+      for (let q = 1; q < EDGE - 1; q++) { strip(straight, row[q - 1], row[q]); strip(row[q - 1], own[q], row[q]); }
+      for (let q = 0; q < EDGE; q++) strip(row[Math.min(q, EDGE - 2)], own[q], own[q + 1]);
+      [t, l] = line ? [next, own[EDGE]] : [own[EDGE], next]; m += EDGE;
     }
   }
   return { pos: new Float32Array(pos), nor: new Int16Array(nor), col: new Uint8Array(col), idx: new Uint32Array(idx) };

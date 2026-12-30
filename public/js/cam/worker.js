@@ -12,10 +12,13 @@ import { reachable, endMillChain } from './makeable.js';
 import { sliceAbove, outersOnly, diskPath, boolOp, offsetRaw, areaMM2 } from './slice.js';
 import { cutterLoad } from './load.js';
 import { holderGeom } from '../tools.js';
+import { StockCore } from './stockcore.js';
+import { carryStart, pieceBox } from './carryover.js';
+import { leftToCut } from './lefttocut.js';
 
 let model = null;          // { tris: Float32Array, bounds, shapes: exact CAD shapes or null }
 const hmCache = new Map(); // key -> heightmap
-let remain = null;         // remaining-stock heightfield { grid, stock }
+let remain = null;         // remaining-stock heightfield { grid, stock, under, wide }, see stockReset
 
 function gridBounds(stock, margin) {
   return { xmin: stock.xmin - margin, ymin: stock.ymin - margin, xmax: stock.xmax + margin, ymax: stock.ymax + margin };
@@ -83,7 +86,39 @@ function autoRes(type, tool, q, stock, margin) {
 }
 
 // ---------------------------------------------------------------- remaining stock
-function stockReset(stock) {
+// What earlier setups left (carryover.js), by key. { core, top, floor }: top and floor are null where nothing was taken off.
+// undefined: not worked out yet, and `carry` was not sent along.
+const carriedStock = new Map();
+function carriedFor({ stock, carryKey, carry }) {
+  if (!carryKey) return null;
+  let c = carriedStock.get(carryKey);
+  if (!c) {
+    if (!carry) return undefined;
+    const core = new StockCore(stock, 600000), start = carryStart(core, carry, 600000);
+    c = { stock, nx: core.nx, ny: core.ny, rx: core.rx, ry: core.ry, top: start?.top || null, floor: start?.floor || null };
+  }
+  carriedStock.delete(carryKey); carriedStock.set(carryKey, c); // the last few are kept
+  if (carriedStock.size > 3) carriedStock.delete(carriedStock.keys().next().value);
+  return c;
+}
+
+// The stock standing at a spot: { top, floor } from the four cells around it, or null where nothing is left (or never was).
+function carriedAt(c, x, y) {
+  const s = c.stock, u = (x - s.xmin) / c.rx, v = (y - s.ymin) / c.ry;
+  if (u < -1e-3 || v < -1e-3 || u > c.nx - 1 + 1e-3 || v > c.ny - 1 + 1e-3) return null;
+  if (!c.top) return { top: s.zmax, floor: s.zmin };
+  const i0 = Math.max(0, Math.min(c.nx - 1, Math.floor(u))), j0 = Math.max(0, Math.min(c.ny - 1, Math.floor(v))), i1 = Math.min(c.nx - 1, i0 + 1), j1 = Math.min(c.ny - 1, j0 + 1);
+  let top = -Infinity, floor = Infinity;
+  for (const k of [j0 * c.nx + i0, j0 * c.nx + i1, j1 * c.nx + i0, j1 * c.nx + i1]) if (c.top[k] > s.zmin + 1e-3) { top = Math.max(top, c.top[k]); floor = Math.min(floor, c.floor[k]); }
+  return top > floor + 1e-3 ? { top, floor } : null;
+}
+
+// grid: how high the stock stands (NEG: nothing there). After earlier setups also
+//   under: how high its underside is, so a cut that comes through leaves nothing
+//   wide:  grid and under with every wall 1 mm thicker, for the heights the tool travels and goes down at: a part that was
+//          turned over or clamped again never sits in quite the same place. What there is to cut is read from grid.
+const SLACK = 1;
+function stockReset(stock, carried = null) {
   const margin = 15;
   const res = Math.max(0.2, Math.sqrt((stock.xmax - stock.xmin + 2 * margin) * (stock.ymax - stock.ymin + 2 * margin) / 1.2e6));
   const g = { nx: 0, ny: 0, x0: stock.xmin - margin, y0: stock.ymin - margin, res, data: null };
@@ -95,6 +130,24 @@ function stockReset(stock) {
     g.data[j * g.nx + i] = (x >= stock.xmin && x <= stock.xmax && y >= stock.ymin && y <= stock.ymax) ? stock.zmax : NEG;
   }
   remain = { grid: g, stock };
+  if (!carried?.top) return;
+  const under = new Float32Array(g.data.length).fill(stock.zmin), was = g.data.slice();
+  for (let k = 0; k < was.length; k++) if (was[k] > NEG) {
+    const at = carriedAt(carried, g.x0 + (k % g.nx) * res, g.y0 + Math.floor(k / g.nx) * res);
+    if (at) { g.data[k] = at.top; under[k] = at.floor; } else { g.data[k] = NEG; under[k] = Infinity; }
+  }
+  const wide = { grid: cloneGrid(g), under: under.slice() }, r = Math.ceil(SLACK / res - 1e-6), ring = [];
+  for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (Math.hypot(i, j) * res <= SLACK + res / 2) ring.push(i, j);
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+    const k = j * g.nx + i, h = g.data[k]; if (h <= NEG) continue;
+    if (i && j && i < g.nx - 1 && j < g.ny - 1 && [k - 1, k + 1, k - g.nx, k + g.nx].every(q => g.data[q] === h && under[q] === under[k])) continue; // only steps reach out
+    for (let q = 0; q < ring.length; q += 2) {
+      const a = i + ring[q], c = j + ring[q + 1]; if (a < 0 || c < 0 || a >= g.nx || c >= g.ny) continue;
+      const o = c * g.nx + a; if (was[o] <= NEG) continue; // beside the block
+      if (h > wide.grid.data[o]) wide.grid.data[o] = h; if (under[k] < wide.under[o]) wide.under[o] = under[k];
+    }
+  }
+  Object.assign(remain, { under, wide });
 }
 
 function footprint(tool, res) {
@@ -108,14 +161,18 @@ function footprint(tool, res) {
 
 // Lower the remaining stock along a move list (what this operation will actually remove).
 function stampMoves(moves, tool) {
-  const g = remain.grid, fp = footprint(tool, g.res), step = g.res * 0.75;
+  stampGrid(moves, tool, remain.grid, remain.under);
+  if (remain.wide) stampGrid(moves, tool, remain.wide.grid, remain.wide.under);
+}
+function stampGrid(moves, tool, g, under) {
+  const fp = footprint(tool, g.res), step = g.res * 0.75;
   const stampAt = (x, y, z) => {
     const ci = Math.round((x - g.x0) / g.res), cj = Math.round((y - g.y0) / g.res);
     for (let k = 0; k < fp.length; k += 3) {
       const i = ci + fp[k], j = cj + fp[k + 1];
       if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) continue;
       const idx = j * g.nx + i, zz = z + fp[k + 2];
-      if (zz < g.data[idx]) g.data[idx] = zz;
+      if (zz < g.data[idx]) g.data[idx] = under && zz <= under[idx] + 1e-3 ? NEG : zz;
     }
   };
   let px = null, py, pz;
@@ -208,7 +265,7 @@ function trimAir(moves, tool) {
 // Record of the material still standing, for entry heights while linking: the rest-stock grid when this op runs
 // after the earlier ones, otherwise a coarse full-stock block. link() stamps this op's own cuts into it.
 function makeTrack(stock, useRemain) {
-  if (useRemain) return cloneGrid(remain.grid);
+  if (useRemain) return cloneGrid((remain.wide || remain).grid);
   const margin = 6;
   const w = stock.xmax - stock.xmin + 2 * margin, h = stock.ymax - stock.ymin + 2 * margin;
   const res = Math.max(0.5, Math.sqrt(w * h / 1e6));
@@ -487,7 +544,7 @@ function generate(msg) {
   // drilling-type cycles must also clear clamps
   if (out.moves && fixtures?.length) for (const m of moves) if (m.t === 0 && m.z >= stock.zmax + q.retract - 1e-6) m.z = Math.max(m.z, topRef + q.retract);
   const packed = packMoves(moves);
-  const stickoutNeeded = stickoutCheck(packed, tool, [H, useRemain ? remain.grid : null], warn, machine?.spindle);
+  const stickoutNeeded = stickoutCheck(packed, tool, [H, useRemain ? (remain.wide || remain).grid : null], warn, machine?.spindle);
   return {
     moves: packed, warnings: warn, travelSaved, stickoutNeeded, ...(out.cycle ? { cycle: out.cycle } : {}),
     resolved: { stepover: q.stepover, stepdown: q.stepdown, resolution: res, ...(ctx.tabs ? { tabs: ctx.tabs.length, tabAt: ctx.tabs, tabTop: (q.bottom ?? model.bounds.zmin) + (Number(q.tabHeight) || 0) } : {}), clearanceZ: topRef + q.clearance, retractZ: topRef + q.retract },
@@ -534,8 +591,21 @@ self.onmessage = (e) => {
     } else if (msg.cmd === 'stockHeights') { // how high the stock still stands at these points
       const g = remain?.grid; self.postMessage({ id: msg.id, ok: true, z: msg.points.map(([x, y]) => { const i = g ? Math.round((x - g.x0) / g.res) : -1, j = g ? Math.round((y - g.y0) / g.res) : -1; return !g || i < 0 || j < 0 || i >= g.nx || j >= g.ny ? null : g.data[j * g.nx + i]; }) });
     } else if (msg.cmd === 'stockReset') {
-      stockReset(msg.stock);
+      // { stock, carryKey, carry }: carry (see carried() in app.js) is only needed when the answer says need
+      const c = carriedFor(msg); remain = null;
+      if (c === undefined) return self.postMessage({ id: msg.id, ok: true, need: true });
+      stockReset(msg.stock, c);
       self.postMessage({ id: msg.id, ok: true });
+    } else if (msg.cmd === 'pieceBox') { // the box around what earlier setups left
+      const core = new StockCore(msg.stock, 900000);
+      self.postMessage({ id: msg.id, ok: true, box: pieceBox(core, carryStart(core, msg.carry, 900000)) });
+    } else if (msg.cmd === 'leftToCut') { // what earlier setups left for this side
+      if (!model) throw new Error('No part loaded');
+      const c = carriedFor(msg), b = model.bounds, s = msg.stock;
+      if (c === undefined) return self.postMessage({ id: msg.id, ok: true, need: true });
+      const H = heightmap(b, 6, Math.max(0.12, Math.sqrt((b.xmax - b.xmin + 12) * (b.ymax - b.ymin + 12) / 250000)));
+      const at = c ? (x, y) => carriedAt(c, x, y) : (x, y) => x < s.xmin || x > s.xmax || y < s.ymin || y > s.ymax ? null : { top: s.zmax, floor: s.zmin };
+      self.postMessage({ id: msg.id, ok: true, left: leftToCut({ H, b, holes: recognisedHoles(H), at }) });
     } else if (msg.cmd === 'stockApply') {
       // optionally trim air cuts against the remaining stock, then remove this op's material
       let moves = msg.moves, saved = 0, removedRuns = 0;
@@ -545,7 +615,7 @@ self.onmessage = (e) => {
       if (msg.ramp > 0 && remain) {
         const list = [];
         for (let i = 0; i < moves.length; i += 4) list.push({ t: moves[i], x: moves[i + 1], y: moves[i + 2], z: moves[i + 3] });
-        const r = rampDescents(list, { tool: msg.tool, grid: cloneGrid(remain.grid), angle: msg.ramp });
+        const r = rampDescents(list, { tool: msg.tool, grid: cloneGrid((remain.wide || remain).grid), angle: msg.ramp });
         ramped = r.added; skipped = r.skipped;
         if (ramped || skipped) moves = packMoves(r.moves);
       }
@@ -560,7 +630,7 @@ self.onmessage = (e) => {
       }
       // dry: only try it out (which way of cutting this area is faster?). The stock stays, and the answer says how much would come off over the part (what goes beside it does not matter)
       let removed = 0;
-      if (remain && msg.dry) { const was = remain.grid.data; remain.grid.data = was.slice(); stampMoves(moves, msg.tool); const now = remain.grid.data; const g = remain.grid, b = model.bounds; for (let j = 0; j < g.ny; j++) { const y = g.y0 + j * g.res; if (y < b.ymin || y > b.ymax) continue; for (let i = 0; i < g.nx; i++) { const x = g.x0 + i * g.res, k = j * g.nx + i; if (x >= b.xmin && x <= b.xmax && was[k] > NEG) removed += was[k] - Math.max(now[k], remain.stock.zmin); } } removed *= remain.grid.res ** 2; remain.grid.data = was; }
+      if (remain && msg.dry) { const was = remain.grid.data; remain.grid.data = was.slice(); stampGrid(moves, msg.tool, remain.grid, remain.under); const now = remain.grid.data; const g = remain.grid, b = model.bounds; for (let j = 0; j < g.ny; j++) { const y = g.y0 + j * g.res; if (y < b.ymin || y > b.ymax) continue; for (let i = 0; i < g.nx; i++) { const x = g.x0 + i * g.res, k = j * g.nx + i; if (x >= b.xmin && x <= b.xmax && was[k] > NEG) removed += was[k] - Math.max(now[k], remain.stock.zmin); } } removed *= remain.grid.res ** 2; remain.grid.data = was; }
       else if (remain) stampMoves(moves, msg.tool);
       const copy = new Float32Array(moves);
       self.postMessage({ id: msg.id, ok: true, moves: copy, saved, removedRuns, ramped, skipped, caps, load, trace, removed }, [copy.buffer]);

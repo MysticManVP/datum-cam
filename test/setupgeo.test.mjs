@@ -40,4 +40,11 @@ assert.deepEqual(checkSetup({ stock: { place: 'left' } }, ctx).stock.at, [5, nul
 assert.equal(checkValue(OPS.drill.params.find(p => p.key === 'spotOnly'), true).value, 0.5, 'yes means the usual depth');
 assert.equal(cleanOp({ type: 'face', params: {} }, OPS, () => 'x').params.area, 'whole stock', 'a job saved before this keeps its toolpath');
 { const p = cleanProject({ rules: { tools: ['A', 'b<'], spotLast: true }, stock: { at: [5, null], mode: 'fixed' } }, { ops: OPS, newId: () => 'n', defaultStock: ctx.stock, origins: ctx.origins }); assert.deepEqual(p.rules, { tools: ['A'], spotLast: true, keepOrder: false }); assert.deepEqual(p.stock.at, [5, null]); }
+{ // one block for every setup: a part turned over takes its block along, and a measured piece snaps to real edges
+  const { between } = await import('../public/js/cam/carryover.js'), s = { mode: 'fixed', top: 1, fixed: [306, 153, 25.4], at: [15, null] }, size = [200, 150, 15.875];
+  const there = G.turnStock(s, between([0, 0, 0], [0, 180, 0], size), size); assert.deepEqual(there, { mode: 'fixed', fixed: [306, 153, 25.4], top: 8.525, at: [91, 1.5], sides: null });
+  const back = G.turnStock(there, between([0, 180, 0], [0, 0, 0], size), size); assert.deepEqual([back.top, back.at], [1, [15, 1.5]], 'and back again');
+  const part = { xmin: 0, ymin: 0, zmin: 0, xmax: 60, ymax: 40, zmax: 15 }, block = { xmin: -55, ymin: -20, zmin: -1, xmax: 65, ymax: 60, zmax: 16 };
+  assert.deepEqual(G.snapBox({ xmin: 0.04, ymin: 0.03, zmin: -1, xmax: 59.95, ymax: 43.2, zmax: 15.9 }, part, block), { xmin: 0, ymin: 0, zmin: -1, xmax: 60, ymax: 43.2, zmax: 16 });
+}
 console.log('setup geometry and plan rule tests passed');

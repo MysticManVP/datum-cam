@@ -58,6 +58,8 @@ const cleanStock = (s, def, origins) => ({
   ...def, mode: oneOf(s?.mode, ['offset', 'fixed'], def.mode),
   side: finite(s?.side, def.side), top: finite(s?.top, def.top), bottom: finite(s?.bottom, def.bottom),
   fixed: nums(s?.fixed, 3, def.fixed), at: Array.isArray(s?.at) && s.at.length >= 2 ? s.at.slice(0, 2).map(v => finite(v, null)) : null, sides: Array.isArray(s?.sides) && s.sides.length >= 4 ? s.sides.slice(0, 4).map(v => Math.max(0, finite(v, 0))) : null, wcs: oneOf(s?.wcs, origins, def.wcs), ...(s?.wcsOn === 'part' ? { wcsOn: 'part' } : {}),
+  ...(s?.only === true ? { only: true, piece: ['xmin', 'ymin', 'zmin', 'xmax', 'ymax', 'zmax'].every(k => Number.isFinite(s.piece?.[k])) ? Object.fromEntries(['xmin', 'ymin', 'zmin', 'xmax', 'ymax', 'zmax'].map(k => [k, s.piece[k]])) : null } : {}), // only the piece the part is in
+  ...(typeof s?.same === 'boolean' ? { same: s.same } : {}), // later setups: the block of the setup before, turned with the part
 });
 const cleanFixtures = list => (Array.isArray(list) ? list : []).slice(0, 50).map(f => ({
   kind: f?.kind === 'keep-out' ? 'keep-out' : 'clamp', name: cleanName(f?.name, 40) || 'Clamp', enabled: f?.enabled !== false,

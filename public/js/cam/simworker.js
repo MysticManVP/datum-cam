@@ -7,7 +7,7 @@
 //  -> { cmd: 'stop' }                        forget the job and free its memory
 import { SimJob } from './simjob.js';
 import { buildChunk, buildWalls } from './stockmesh.js';
-import { extractSimEdges } from '../display/simedges.js';
+import { stockEdges } from '../display/simedges.js';
 
 let tris = null, job = null, id = 0, runs = 0;
 let seq = 0, sent = null;                  // sent[chunk]: number of the last patch that had it
@@ -33,15 +33,14 @@ function patch(edges, n = 0) {
     core.dirty[q] = 0; sent[q] = seq;
     const c = buildChunk(core, a, b, opts);
     out.chunks.push(c);
-    if (!c.empty) { give.push(c.pos.buffer, c.nor.buffer, c.col.buffer, c.idx.buffer); if (c.under) give.push(c.under.buffer); }
+    if (!c.empty) { give.push(c.pos.buffer, c.nor.buffer, c.col.buffer, c.idx.buffer); if (c.under) give.push(c.under.buffer); if (c.below) give.push(c.below.pos.buffer, c.below.nor.buffer, c.below.col.buffer, c.below.idx.buffer); }
     if (a === 0 || b === 0 || a === core.cx - 1 || b === core.cy - 1) border = true;
   }
   if (border) { const w = out.walls = buildWalls(core, opts); give.push(w.pos.buffer, w.nor.buffer, w.col.buffer, w.idx.buffer); }
   if (out.chunks.length) edgesStale = true;
   const now = performance.now();
   if (edgesStale && (edges === 'now' || now - edgesAt > Math.max(400, 10 * edgesCost))) {
-    const { stock: s } = core;
-    out.edges = extractSimEdges(core.h, core.nx, core.ny, s.xmin, s.ymin, core.rx, core.ry, { zmin: s.zmin, zmax: s.zmax, offX: core.dx, offY: core.dy });
+    out.edges = stockEdges(core);
     give.push(out.edges.buffer);
     edgesAt = performance.now(); edgesCost = edgesAt - now; edgesStale = false;
   }

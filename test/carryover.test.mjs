@@ -163,4 +163,21 @@ for (const [name, to, map] of [['Y', [0, 180, 0], (x, y) => [40 - x, y]], ['X', 
   assert.notEqual(carryKey(s), k);
   ok('one setup is unchanged; the key follows the earlier toolpaths');
 }
+{ // a part cut out of a plate: the frame round it goes, with tabs or without, but not while a web still holds it
+  const { keepAttached, pieceBox } = await import('../public/js/cam/carryover.js'), { StockCore } = await import('../public/js/cam/stockcore.js');
+  const stock = { xmin: -20, ymin: -20, zmin: 0, xmax: 60, ymax: 50, zmax: 20 }, loops = [[[0, 0], [40, 0], [40, 30], [0, 30]]];
+  const go = (web, tab) => {
+    const core = new StockCore(stock, 60000), n = core.nx * core.ny, top = new Float32Array(n).fill(20), floor = new Float32Array(n);
+    for (let j = 0, k = 0; j < core.ny; j++) for (let i = 0; i < core.nx; i++, k++) {
+      const x = stock.xmin + i * core.rx, y = stock.ymin + j * core.ry, ring = x > -6 && x < 46 && y > -6 && y < 36 && !(x >= 0 && x <= 40 && y >= 0 && y <= 30); if (!ring) continue;
+      top[k] = tab && x < 0 && Math.abs(y - 15) < 3 ? tab : web; if (!top[k]) floor[k] = 20;
+    }
+    keepAttached(core, top, floor, { loops, thin: 2.4 }); return pieceBox(core, { top, floor });
+  };
+  for (const [web, tab, free] of [[0, 0, true], [0, 2, true], [0, 5, false], [8, 0, false]]) {
+    const b = go(web, tab), want = free ? [0, 40, 0, 30] : [-20, 60, -20, 50];
+    [b.xmin, b.xmax, b.ymin, b.ymax].forEach((v, i) => assert.ok(Math.abs(v - want[i]) < 0.6, `web ${web}, tab ${tab}: ${JSON.stringify(b)}`)); assert.deepEqual([b.zmin, b.zmax], [0, 20]);
+  }
+  ok('loose stock is left out: a freed frame and thin tabs go, a frame that still holds the part stays');
+}
 console.log('All carry-over tests passed.');

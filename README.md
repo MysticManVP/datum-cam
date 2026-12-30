@@ -182,7 +182,9 @@ The bar under the ribbon holds the job tools. Press **Ctrl+K** to search them.
 ### Setups and programs
 
 - **Multiple setups per project**, each with its own stock, zero, clamps, operations and work offset (G54–G59). **Add flipped setup** turns the part over for side 2 and adds alignment pins.
-- **Side 2 starts from what side 1 left:** the simulation of a later setup carries over the material already cut away.
+- **Side 2 starts from what side 1 left:** the block turns over with the part, and the picture, toolpaths, plan and simulation of a later setup all carry on from the earlier cuts.
+- **Leave out loose stock:** once a part is cut out of a bigger piece, the next setup can show just the part and what is still attached to it.
+- **Turn over with or without pins:** type in the alignment pins you own, and each one is checked against the part first.
 - **Post all setups** as one file per setup, or as a single file that pauses between them.
 - **Save each operation** as its own file, from the Post dialog. Names sort in the order to run them, such as `Bracket_02_Adaptive-Clearing_T1_6mm-flat.nc`, and a run-order sheet comes with them. Every file starts safely by itself: Z up, spindle on, spin-up wait.
 - **Operation templates:** save a set of operations and reuse it on a new part. Templates can be exported and imported.

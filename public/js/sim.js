@@ -10,17 +10,29 @@ export const COMPARE_LEGEND = [{ label: 'Over-cut', color: '#e0413a' }, { label:
 const look = { vertexColors: true, alphaTest: 0.01, metalness: 0.05, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
 const SURFACE = new THREE.MeshStandardMaterial({ ...look, side: THREE.DoubleSide });
 const UNDERSIDE = new THREE.MeshStandardMaterial({ ...look, side: THREE.BackSide }); // only visible from underneath
+// See-through (StockView's ghost): pushed further back than the part's own faces, so where they coincide the part wins.
+// Vertex alpha only says where the stock is cut through; blending with it would fade out the walls of holes.
+const ghostly = side => {
+  const m = new THREE.MeshStandardMaterial({ ...look, side, transparent: true, opacity: 0.4, depthWrite: false, polygonOffsetFactor: 3, polygonOffsetUnits: 3 });
+  m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <color_fragment>', 'if (vColor.a < 0.01) discard;\n\tdiffuseColor.rgb *= vColor.rgb;'); };
+  m.customProgramCacheKey = () => 'ghost-stock';
+  return m;
+};
+const GHOST = ghostly(THREE.FrontSide), GHOST_UNDER = ghostly(THREE.BackSide);
+const noPick = () => {};
 
 export class StockView {
-  constructor(stock) {
-    this.stock = stock;
+  // ghost: a see-through stock that clicks go through, to show around the part while nothing is simulated
+  constructor(stock, { ghost = false } = {}) {
+    this.stock = stock; this.ghost = ghost;
+    this.surface = ghost ? GHOST : SURFACE; this.underside = ghost ? GHOST_UNDER : UNDERSIDE;
     this.sphere = new THREE.Box3(new THREE.Vector3(stock.xmin, stock.ymin, stock.zmin), new THREE.Vector3(stock.xmax, stock.ymax, stock.zmax)).getBoundingSphere(new THREE.Sphere());
     this.group = new THREE.Group();
-    this.chunks = new Map(); // 'a,b' -> { top, bottom }
+    this.chunks = new Map(); // 'a,b' -> { top, bottom, carved }
     this.walls = null;
     // crisp feature edges (wall rims, outer top edges, corners)
     this.edges = new THREE.Group(); this.edges.name = 'simEdges'; this.edges.userData.fat = true;
-    this.below = new THREE.Group(); // undersides, only drawn when looking from below
+    this.below = new THREE.Group(); // flat undersides, only drawn when looking from below
     this.group.add(this.edges, this.below);
     this.group.userData.edges = this.edges; // the viewer registers this for resolution / colour updates
     const eye = new THREE.Vector3();
@@ -40,6 +52,12 @@ export class StockView {
     return g;
   }
 
+  _mesh(geometry, material) {
+    const m = new THREE.Mesh(geometry, material);
+    if (this.ghost) m.raycast = noPick;
+    return m;
+  }
+
   // Show a patch from the worker.
   apply(patch) {
     for (const c of patch.chunks) {
@@ -48,15 +66,20 @@ export class StockView {
       if (!m) { m = {}; this.chunks.set(key, m); }
       if (m.top) { this.group.remove(m.top); m.top.geometry.dispose(); m.top = null; }
       if (m.bottom) { this.below.remove(m.bottom); if (m.bottom.geometry !== this.flat) m.bottom.geometry.dispose(); m.bottom = null; }
+      if (m.carved) { this.group.remove(m.carved); m.carved.geometry.dispose(); m.carved = null; }
       if (c.empty) continue;
-      m.top = new THREE.Mesh(this._geo(c), SURFACE);
+      m.top = this._mesh(this._geo(c), this.surface);
       m.top.geometry.computeBoundingSphere(); // chunks out of view are not drawn
-      m.bottom = this._bottom(c);
-      this.group.add(m.top); this.below.add(m.bottom);
+      this.group.add(m.top);
+      if (c.below) { // cut into from below: seen through slots, holes and open sides too, so always drawn
+        m.carved = this._mesh(this._geo(c.below), this.surface);
+        m.carved.geometry.computeBoundingSphere();
+        this.group.add(m.carved);
+      } else this.below.add(m.bottom = this._bottom(c));
     }
     if (patch.walls) {
       if (this.walls) { this.group.remove(this.walls); this.walls.geometry.dispose(); }
-      this.walls = new THREE.Mesh(this._geo(patch.walls), SURFACE);
+      this.walls = this._mesh(this._geo(patch.walls), this.surface);
       this.walls.geometry.boundingSphere = this.sphere;
       this.group.add(this.walls);
     }
@@ -67,7 +90,7 @@ export class StockView {
   _bottom(c) {
     const { zmin } = this.stock, z = zmin - 0.002, [x0, y0, x1, y1] = c.rect;
     if (!c.under) {
-      const m = new THREE.Mesh(this.flat, UNDERSIDE);
+      const m = this._mesh(this.flat, this.underside);
       m.scale.set(x1 - x0, y1 - y0, 1); m.position.set((x0 + x1) / 2, (y0 + y1) / 2, z);
       return m;
     }
@@ -81,7 +104,7 @@ export class StockView {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 4));
-    return new THREE.Mesh(g, UNDERSIDE);
+    return this._mesh(g, this.underside);
   }
 
   _setEdges(edges) {
@@ -91,6 +114,7 @@ export class StockView {
         const m = mesh.material, o = old.material;
         m.resolution.copy(o.resolution); m.linewidth = o.linewidth; m.color.copy(o.color);
       }
+      if (this.ghost) mesh.raycast = noPick;
       this.edges.add(mesh);
     }
     if (old) { this.edges.remove(old); old.geometry.dispose(); old.material.dispose(); }

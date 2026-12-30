@@ -31,6 +31,7 @@ export class StockCore {
     this.work = 0; // cells visited, a machine-independent measure of effort
     this.base = null;  // starting heights, when the stock is not a full block (see start)
     this.floor = null; // height of the underside, where earlier sides cut up from below
+    this.under = null; // that underside as a height map of its own, for drawing (stockmesh.js)
   }
 
   // Start from what earlier setups left (cam/carryover.js), before anything is cut.
