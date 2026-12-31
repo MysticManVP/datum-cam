@@ -59,4 +59,19 @@ for (const [name, type, R, path_, out] of [['boss, flat cutter', 'flat', 20, cir
   assert(turned < 1, 'no rounded shading at the corners');
   for (const sx of [-1, 1]) for (const sy of [-1, 1]) assert(verts.some(v => Math.hypot(v[0] - 10 * sx, v[1] - 10 * sy) < 0.12), 'corner kept');
 }
+
+// the flat top and the floor are shaded flat right up to the wall: no teeth along the edge
+{
+  const c = cut('flat', [circle(23)]); let n = 0, tilt = 0;
+  for (let b = 0; b < c.cy; b++) for (let a = 0; a < c.cx; a++) {
+    const k = buildChunk(c, a, b);
+    for (let t = 0; t < (k.idx?.length || 0); t += 3) {
+      const V = [0, 1, 2].map(e => k.idx[t + e]), z = V.map(v => k.pos[3 * v + 2]);
+      if (Math.max(...z) - Math.min(...z) > 1e-4) continue;
+      for (const v of V) { n++; tilt = Math.max(tilt, 1 - k.nor[4 * v + 2] / 32767); }
+    }
+  }
+  console.log(`flat faces: ${n} points, tilted at most ${tilt.toFixed(4)}`);
+  assert(n > 1000 && tilt < 0.001, 'flat faces are shaded flat up to the wall');
+}
 console.log('simulation walls: all checks passed');

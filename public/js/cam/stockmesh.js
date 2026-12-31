@@ -25,11 +25,15 @@ const X = new Float32Array(S * S), Y = new Float32Array(S * S), Z = new Float32A
 const NX = new Float32Array(S * S), NY = new Float32Array(S * S), NZ = new Float32Array(S * S);
 const COL = new Uint32Array(S * S), HOLE = new Uint8Array(S * S), PLAIN = new Uint8Array(S * S), USED = new Uint8Array(S * S), MAP = new Int32Array(S * S);
 const MERGED = Array.from({ length: LEVELS + 1 }, (_, L) => new Uint8Array((CHUNK >> L) ** 2)); // 0 no, 1 gently curved, 2 exactly flat
-const outV = new Int32Array(S * S), outI = new Uint16Array(CHUNK * CHUNK * 6), ringBuf = new Int32Array(4 * CHUNK);
+// Points on a wall have two directions: one for the wall, one for the face it stands on or ends in, so the edge between
+// them is crisp (one blended direction would show the cells as teeth). WALL: 1 where the second one, FX FY FZ, is needed.
+const WALL = new Uint8Array(S * S), WCOL = new Uint32Array(S * S), WMAP = new Int32Array(S * S), FX = new Float32Array(S * S), FY = new Float32Array(S * S), FZ = new Float32Array(S * S);
+const outV = new Int32Array(2 * S * S), outI = new Uint16Array(CHUNK * CHUNK * 6), ringBuf = new Int32Array(4 * CHUNK);
 
 // Colour of a cell (linear, 0..255). Options as for buildChunk.
 const mix = [0, 0, 0];
-function cellColour(core, k, { partZ = null, intended = null, compare = false, excess = null }) {
+// partRaw: the part's exact heights (partZ stops a little short of its outline): the comparison then goes right up to the edge.
+function cellColour(core, k, { partZ = null, partRaw = null, intended = null, compare = false, excess = null }) {
   const { zmax: top, zmin } = core.stock, hk = core.h[k];
   if (partZ) {
     const ph = intended && intended(k) ? -Infinity : partZ[k];
@@ -39,6 +43,10 @@ function cellColour(core, k, { partZ = null, intended = null, compare = false, e
         const e = excess ? excess[k] : Math.max(0, hk - ph);
         return e <= 0.05 ? CMP_OK : e <= 0.3 ? CMP_Y : e <= 1 ? CMP_O : CMP_P;
       }
+      if (partRaw && ph === partZ[k] && hk > zmin + 1e-3) {
+        const own = partRaw[k] > -Infinity, r = own ? partRaw[k] : beside(core, k, partRaw), e = own && excess ? excess[k] : Math.max(0, hk - r);
+        if (r > -Infinity && hk > r - 0.05) return e <= 0.05 ? CMP_OK : e <= 0.3 ? CMP_Y : e <= 1 ? CMP_O : CMP_P;
+      }
       return hk < top - 1e-4 ? CMP_NEUTRAL : STOCK;
     }
     if (ph - hk > 0.05) return GOUGE;
@@ -47,6 +55,14 @@ function cellColour(core, k, { partZ = null, intended = null, compare = false, e
   const f = Math.min(1, (top - hk) / Math.max(1, top - zmin));
   for (let q = 0; q < 3; q++) mix[q] = CUT_TOP[q] + (CUT_DEEP[q] - CUT_TOP[q]) * f;
   return mix;
+}
+
+// the highest part height in the cells around k
+function beside({ nx, ny }, k, partRaw) {
+  const i = k % nx, j = (k - i) / nx;
+  let r = -Infinity;
+  for (let v = Math.max(0, j - 1); v <= Math.min(ny - 1, j + 1); v++) for (let u = Math.max(0, i - 1); u <= Math.min(nx - 1, i + 1); u++) if (partRaw[v * nx + u] > r) r = partRaw[v * nx + u];
+  return r;
 }
 
 const packed = (c, hole) => (c[0] + 0.5 | 0) | (c[1] + 0.5 | 0) << 8 | (c[2] + 0.5 | 0) << 16 | (hole ? 0 : 255) << 24;
@@ -95,15 +111,33 @@ function flatBlock(core, i0, j0, opts) {
 function underOf(core) {
   if (core.under) return core.under;
   const { nx, ny, rx, ry, stock: s } = core, n = nx * ny, none = new Float32Array(n);
-  return core.under = { nx, ny, rx, ry, stock: { ...s, zmin: -s.zmax, zmax: -s.zmin }, h: new Float32Array(n), dx: new Float32Array(n), dy: new Float32Array(n), wnx: none, wny: none, of: core };
+  return core.under = { nx, ny, rx, ry, stock: { ...s, zmin: -s.zmax, zmax: -s.zmin }, h: new Float32Array(n), dx: new Float32Array(n), dy: new Float32Array(n), wnx: core.low?.wnx || none, wny: core.low?.wny || none, of: core };
+}
+// Which cut says where the wall at cell k is: normally one from above. Where the stock is open right through, or beside such
+// an opening, it can be one an earlier side made from below (core.low).
+export function wallOf(core, k) {
+  const { low, h, nx, ny, stock: { zmin } } = core;
+  if (!low || (low.wnx[k] === 0 && low.wny[k] === 0)) return core;
+  const i = k % nx, j = (k - i) / nx, open = h[k] <= zmin + 1e-3;
+  // Is the edge of the opening really there, on the side this cut says? (What was behind it may be gone since.) A wall made
+  // from above that still stands is known on its solid side too: cutting there would have cleared it.
+  const real = ({ wnx, wny }, both) => {
+    const x = open ? -wnx[k] : wnx[k], y = open ? -wny[k] : wny[k];
+    if (x || y) for (let v = Math.max(0, j - 1); v <= Math.min(ny - 1, j + 1); v++) for (let u = Math.max(0, i - 1); u <= Math.min(nx - 1, i + 1); u++) {
+      const q = v * nx + u;
+      if (h[q] <= zmin + 1e-3 !== open && (u - i) * x + (v - j) * y > 0.5 && (!both || !open || wnx[q] * wnx[k] + wny[q] * wny[k] > 0.7)) return true;
+    }
+    return false;
+  };
+  return !real(core, true) && real(low, false) ? low : core;
 }
 // Brings the cells of a chunk, and those around it that it looks at, up to date.
 function syncUnder(core, a, b) {
-  const u = underOf(core), { nx, ny, h, floor, dx, dy, stock: { zmin, zmax } } = core, m = EDGE + 2;
+  const u = underOf(core), { nx, ny, h, floor, low, stock: { zmin, zmax } } = core, m = EDGE + 2;
   const i0 = Math.max(0, a * CHUNK - m), i1 = Math.min(nx - 1, (a + 1) * CHUNK + m), j0 = Math.max(0, b * CHUNK - m), j1 = Math.min(ny - 1, (b + 1) * CHUNK + m);
   for (let j = j0; j <= j1; j++) for (let k = j * nx + i0, e = j * nx + i1; k <= e; k++) {
-    if (h[k] <= zmin + 1e-3) { u.h[k] = -zmax; u.dx[k] = dx[k]; u.dy[k] = dy[k]; } // a hole: its rim is where the top has it
-    else { u.h[k] = -floor[k]; u.dx[k] = u.dy[k] = 0; }
+    if (h[k] <= zmin + 1e-3) { const w = wallOf(core, k); u.h[k] = -zmax; u.dx[k] = w.dx[k]; u.dy[k] = w.dy[k]; } // a hole: its rim is where the top has it
+    else { u.h[k] = -floor[k]; u.dx[k] = low ? low.dx[k] : 0; u.dy[k] = low ? low.dy[k] : 0; }
   }
   return u;
 }
@@ -148,18 +182,20 @@ export function buildChunk(core, a, b, opts = {}) {
 // carved: the stock, when its underside is not flat (core is then that stock or its underside)
 function surface(core, a, b, opts, carved) {
   const under = carved && carved !== core;
-  const { h, dx, dy, wnx, wny, nx, ny, rx, ry, stock } = core;
+  const { h, nx, ny, rx, ry, stock } = core;
   const i0 = a * CHUNK, j0 = b * CHUNK, w = Math.min(CHUNK, nx - 1 - i0), d = Math.min(CHUNK, ny - 1 - j0); // cells
   const zmin = stock.zmin, kx = 1 / (8 * rx), ky = 1 / (8 * ry);
+  const plain = opts.partRaw ? { ...opts, partRaw: null } : null; // (walls keep the colour of what is next to the part)
+  const drop = 1.5 * Math.max(rx, ry); // a bigger step than this next to a wall is the wall
   let solid = false, holes = false;
   for (let v = 0; v <= d; v++) {
     const j = j0 + v, jm = j > 0 ? j - 1 : 0, jp = j < ny - 1 ? j + 1 : ny - 1, rm = jm * nx, r0 = j * nx, rp = jp * nx;
     for (let u = 0; u <= w; u++) {
-      const i = i0 + u, k = r0 + i, q = v * S + u, hk = h[k], hole = hk <= zmin + 1e-3;
+      const i = i0 + u, k = r0 + i, q = v * S + u, hk = h[k], hole = hk <= zmin + 1e-3, from = carved && !under ? wallOf(core, k) : core, { dx, dy, wnx, wny } = from;
       X[q] = stock.xmin + i * rx + dx[k]; Y[q] = stock.ymin + j * ry + dy[k]; Z[q] = hole ? carved ? under ? -rimZ(carved, k) : rimZ(carved, k) : zmin : hk;
       HOLE[q] = hole ? 1 : 0; if (hole) holes = true; else solid = true;
       const c = cellColour(core, k, opts);
-      COL[q] = packed(c, hole);
+      COL[q] = packed(c, hole); WALL[q] = 0;
       // normal: Sobel gradient of the (clamped, border-extended) height grid
       const im = i > 0 ? i - 1 : 0, ip = i < nx - 1 ? i + 1 : nx - 1;
       let a00 = h[rm + im], a10 = h[rm + i], a20 = h[rm + ip], a01 = h[r0 + im], a21 = h[r0 + ip], a02 = h[rp + im], a12 = h[rp + i], a22 = h[rp + ip];
@@ -183,14 +219,21 @@ function surface(core, a, b, opts, carved) {
       const il = 1 / Math.sqrt(gx * gx + gy * gy + 1);
       // steep: exact wall direction from the cutter (this cell's, else a neighbour's: the rim cell of a wall is often
       // just outside the cutter) with the Sobel slope; avoids grid-staircase stripes on round walls
-      let wk = -1;
-      if (il < 0.3) {
+      let wk = -1, by = from;
+      const step = Math.max(Math.abs(a00 - hk), Math.abs(a10 - hk), Math.abs(a20 - hk), Math.abs(a01 - hk), Math.abs(a21 - hk), Math.abs(a02 - hk), Math.abs(a12 - hk), Math.abs(a22 - hk)) > drop;
+      if (il < 0.3 || step) {
         if (wnx[k] !== 0 || wny[k] !== 0) wk = k;
-        else for (const o of [r0 + im, r0 + ip, rm + i, rp + i, rm + im, rm + ip, rp + im, rp + ip]) if (wnx[o] !== 0 || wny[o] !== 0) { wk = o; break; }
+        else for (const o of [r0 + im, r0 + ip, rm + i, rp + i, rm + im, rm + ip, rp + im, rp + ip]) { by = carved && !under ? wallOf(core, o) : core; if (by.wnx[o] !== 0 || by.wny[o] !== 0) { wk = o; break; } }
       }
-      if (wk >= 0 && wnx[wk] * gx + wny[wk] * gy <= 0) { const m = Math.sqrt(1 - il * il), u = wallDir(core, wk); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = il; }
-      else if (carved && il < 0.3 && wk < 0) { const m = Math.sqrt(1 - il * il), u = wideDir(core, i, j, zmin); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = il; }
+      if (wk >= 0 && by.wnx[wk] * gx + by.wny[wk] * gy <= 0) { const m = step ? 1 : Math.sqrt(1 - il * il), u = wallDir(by, wk); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = step ? 0 : il; if (step) WALL[q] = 1; }
+      else if (carved && il < 0.3 && wk < 0) { const m = Math.sqrt(1 - il * il), u = wideDir(core, i, j, zmin); NX[q] = u[0] * m; NY[q] = u[1] * m; NZ[q] = il; if (step) WALL[q] = 1; }
       else { NX[q] = -gx * il; NY[q] = -gy * il; NZ[q] = il; }
+      if (WALL[q]) { // the face beside the wall: its slope without the wall
+        WCOL[q] = plain ? packed(cellColour(core, k, plain), hole) : COL[q];
+        const l = Math.abs(a01 - hk) > drop ? 0 : hk - a01, r = Math.abs(a21 - hk) > drop ? 0 : a21 - hk, n = Math.abs(a10 - hk) > drop ? 0 : hk - a10, o = Math.abs(a12 - hk) > drop ? 0 : a12 - hk;
+        const sx = (l + r) / (2 * rx), sy = (n + o) / (2 * ry), sl = 1 / Math.sqrt(sx * sx + sy * sy + 1);
+        FX[q] = -sx * sl; FY[q] = -sy * sl; FZ[q] = sl;
+      }
     }
   }
   if (!solid) return { a, b, empty: true }; // cut right through
@@ -231,7 +274,7 @@ function surface(core, a, b, opts, carved) {
   }
 
   // which points the faces need: the chunk border (neighbouring chunks meet there) and every face corner
-  USED.fill(0); MAP.fill(-1);
+  USED.fill(0); MAP.fill(-1); WMAP.fill(-1);
   // Along the border: a point every EDGE cells where both sides are flat (just one side at the stock's own edge, where the
   // outside wall does the same), else every cell.
   const step = (bi, bj, oi, oj, outer) => bi * EDGE + EDGE <= w && bj * EDGE + EDGE <= d && MERGED[ELEVEL][bj * (CHUNK >> ELEVEL) + bi] === 2 && (outer || flatBlock(core, oi, oj, opts)) ? EDGE : 1;
@@ -264,6 +307,17 @@ function surface(core, a, b, opts, carved) {
 
   let nv = 0, ni = 0;
   const vert = q => { let m = MAP[q]; if (m < 0) { m = MAP[q] = nv; outV[nv++] = q; } return m; };
+  const wvert = q => { let m = WMAP[q]; if (m < 0) { m = WMAP[q] = nv; outV[nv++] = q + S * S; } return m; };
+  // is this triangle part of a wall? (steep, and more than a small step high)
+  const steep = (a, b, c) => {
+    if (Math.max(Z[a], Z[b], Z[c]) - Math.min(Z[a], Z[b], Z[c]) <= 0.5 * drop) return false;
+    const ux = X[b] - X[a], uy = Y[b] - Y[a], uz = Z[b] - Z[a], vx = X[c] - X[a], vy = Y[c] - Y[a], vz = Z[c] - Z[a], x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    return z * z < 0.25 * (x * x + y * y + z * z);
+  };
+  const tri = (a, b, c) => {
+    const w = (WALL[a] || WALL[b] || WALL[c]) && steep(a, b, c);
+    outI[ni++] = w && WALL[a] ? wvert(a) : vert(a); outI[ni++] = w && WALL[b] ? wvert(b) : vert(b); outI[ni++] = w && WALL[c] ? wvert(c) : vert(c);
+  };
   for (let l = 0; l < leaves.length; l += 2) {
     const q = leaves[l], s = leaves[l + 1];
     let r = 0; // points around the face, anticlockwise seen from above
@@ -272,19 +326,18 @@ function surface(core, a, b, opts, carved) {
     for (let o = s; o > 0; o--) if (USED[q + s * S + o]) ringBuf[r++] = q + s * S + o;
     for (let o = s; o > 0; o--) if (USED[q + o * S]) ringBuf[r++] = q + o * S;
     if (r === 4) {
-      const v0 = vert(ringBuf[0]), v1 = vert(ringBuf[1]), v2 = vert(ringBuf[2]), v3 = vert(ringBuf[3]);
-      outI[ni++] = v3; outI[ni++] = v0; outI[ni++] = v2; outI[ni++] = v0; outI[ni++] = v1; outI[ni++] = v2;
+      tri(ringBuf[3], ringBuf[0], ringBuf[2]); tri(ringBuf[0], ringBuf[1], ringBuf[2]);
     } else {
-      const c = vert(q + (s >> 1) * S + (s >> 1));
-      for (let o = 0; o < r; o++) { outI[ni++] = c; outI[ni++] = vert(ringBuf[o]); outI[ni++] = vert(ringBuf[(o + 1) % r]); }
+      const c = q + (s >> 1) * S + (s >> 1);
+      for (let o = 0; o < r; o++) tri(c, ringBuf[o], ringBuf[(o + 1) % r]);
     }
   }
   const pos = new Float32Array(nv * 3), nor = new Int16Array(nv * 4), col = new Uint32Array(nv);
   for (let m = 0; m < nv; m++) {
-    const q = outV[m];
+    const onWall = outV[m] >= S * S, q = onWall ? outV[m] - S * S : outV[m], face = WALL[q] && !onWall;
     pos[3 * m] = X[q]; pos[3 * m + 1] = Y[q]; pos[3 * m + 2] = Z[q];
-    nor[4 * m] = Math.round(NX[q] * 32767); nor[4 * m + 1] = Math.round(NY[q] * 32767); nor[4 * m + 2] = Math.round(NZ[q] * 32767);
-    col[m] = COL[q];
+    nor[4 * m] = Math.round((face ? FX : NX)[q] * 32767); nor[4 * m + 1] = Math.round((face ? FY : NY)[q] * 32767); nor[4 * m + 2] = Math.round((face ? FZ : NZ)[q] * 32767);
+    col[m] = onWall ? WCOL[q] : COL[q];
   }
   const rect = [stock.xmin + i0 * rx, stock.ymin + j0 * ry, stock.xmin + (i0 + w) * rx, stock.ymin + (j0 + d) * ry];
   return { a, b, rect, pos, nor, col: new Uint8Array(col.buffer), idx: outI.slice(0, ni), under: holes && !carved ? underside(w, d) : null };
@@ -336,7 +389,7 @@ export function buildWalls(core, opts = {}) {
 // The outside walls when the underside is not flat: from the top surface down to the underside, each with its own points
 // (the same ones as the chunks have there). Call after the chunks: they bring the underside up to date.
 function carvedWalls(core, opts) {
-  const { nx, ny, rx, ry, stock, h, floor, dx, dy } = core, { zmin } = stock, u = underOf(core), pos = [], nor = [], col = [], idx = [];
+  const { nx, ny, rx, ry, stock, h, floor } = core, { zmin } = stock, u = underOf(core), pos = [], nor = [], col = [], idx = [];
   const sides = [
     [0, -1, nx, m => m, m => [m, 0]], [1, 0, ny, m => m * nx + nx - 1, m => (nx - 1) % EDGE ? null : [nx - 1 - EDGE, m]],
     [0, 1, nx, m => (ny - 1) * nx + m, m => (ny - 1) % EDGE ? null : [m, ny - 1 - EDGE]], [-1, 0, ny, m => m * nx, m => [0, m]],
@@ -344,8 +397,8 @@ function carvedWalls(core, opts) {
   for (const [sx, sy, n, at, block] of sides) {
     const out = sx - sy > 0, face = (a, b, c) => out ? idx.push(a, b, c) : idx.push(a, c, b); // facing outwards
     const add = (m, low) => {
-      const k = at(m), i = k % nx, j = (k - i) / nx, hole = h[k] <= zmin + 1e-3, c = cellColour(core, k, opts), v = pos.length / 3, own = hole || !low;
-      pos.push(stock.xmin + i * rx + (own ? dx[k] : 0), stock.ymin + j * ry + (own ? dy[k] : 0), hole ? rimZ(core, k) : low ? floor[k] : h[k]);
+      const k = at(m), i = k % nx, j = (k - i) / nx, hole = h[k] <= zmin + 1e-3, c = cellColour(core, k, opts), v = pos.length / 3, { dx, dy } = hole || !low ? wallOf(core, k) : u;
+      pos.push(stock.xmin + i * rx + dx[k], stock.ymin + j * ry + dy[k], hole ? rimZ(core, k) : low ? floor[k] : h[k]);
       nor.push(sx * 32767, sy * 32767, 0, 0); col.push(c[0] + 0.5, c[1] + 0.5, c[2] + 0.5, hole ? 0 : 255);
       return v;
     };

@@ -38,12 +38,15 @@ export function cutMoves(core, list) {
 }
 
 // core: the new setup's untouched stock. setups: [{ stock, M, t, ops: [{ tool, moves }] }], the earlier ones in order.
-// Returns { top, floor } per cell of core, or null when nothing was taken off. Cuts only ever remove, so each earlier
+// Returns { top, floor, walls } per cell of core, or null when nothing was taken off. walls: where exactly the cutter left
+// its walls (as StockCore keeps it: dx, dy, wnx, wny), for cuts from above (top) and from below (low), so that round
+// walls stay round instead of following the cells. Cuts only ever remove, so each earlier
 // setup is worked out from a full block and what they remove is added up. Where unsure, material stays.
 export function carryStart(core, setups, maxCells) {
   const { nx, ny, rx, ry, stock: s } = core, n = nx * ny;
   const top = new Float32Array(n).fill(s.zmax), floor = new Float32Array(n).fill(s.zmin);
-  const lo = [s.xmin, s.ymin];
+  const lo = [s.xmin, s.ymin], none = () => ({ dx: new Float32Array(n), dy: new Float32Array(n), wnx: new Float32Array(n), wny: new Float32Array(n) });
+  const walls = { top: null, low: null };
   for (const su of setups || []) {
     if (!su.ops.length) continue;
     const old = new StockCore(su.stock, maxCells);
@@ -60,13 +63,23 @@ export function carryStart(core, setups, maxCells) {
       if (up) floor[k] = Math.min(s.zmax, Math.max(floor[k], b));
     };
     if (axis[2] === 2) { // old up is up or down here
+      const W = walls[sign[2] > 0 ? 'top' : 'low'] ||= none(), far = 1.5 * Math.max(rx, ry), wall = wallNear(old, Math.max(rx, ry));
       for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
         const at = [s.xmin + i * rx, s.ymin + j * ry], x = back(0, at[axis[0]]), y = back(1, at[axis[1]]);
         if (!inside(0, x) || !inside(1, y)) continue;
-        const h = old.h[cell(1, y) * old.nx + cell(0, x)];
-        if (!(h < b.zmax - EPS)) continue;
-        const z = Math.max(h, b.zmin);
-        if (sign[2] > 0) take(j * nx + i, z + t[2], b.zmax + t[2]); else take(j * nx + i, t[2] - b.zmax, t[2] - z);
+        const k = j * nx + i, d = wall(x, y, cell(0, x), cell(1, y)), h = wall.h, near = Math.abs(d) <= far, was = sign[2] > 0 ? top[k] : floor[k];
+        if (h < b.zmax - EPS) {
+          const z = Math.max(h, b.zmin);
+          if (sign[2] > 0) take(k, z + t[2], b.zmax + t[2]); else take(k, t[2] - b.zmax, t[2] - z);
+        }
+        const cut = was !== (sign[2] > 0 ? top[k] : floor[k]);
+        if (!cut && (!near || ((W.wnx[k] || W.wny[k]) && Math.hypot(W.dx[k], W.dy[k]) <= Math.abs(d)))) continue;
+        // the same direction seen from here, and the way to the wall (never out of the stock)
+        const v = [0, 0]; if (near) { v[axis[0]] = sign[0] * wall.x; v[axis[1]] = sign[1] * wall.y; }
+        let ox = near ? -d * v[0] : 0, oy = near ? -d * v[1] : 0;
+        if ((i === 0 && ox < 0) || (i === nx - 1 && ox > 0)) ox = 0;
+        if ((j === 0 && oy < 0) || (j === ny - 1 && oy > 0)) oy = 0;
+        W.dx[k] = ox; W.dy[k] = oy; W.wnx[k] = v[0]; W.wny[k] = v[1];
       }
       continue;
     }
@@ -110,7 +123,38 @@ export function carryStart(core, setups, maxCells) {
     if (top[k] <= floor[k] + EPS) { top[k] = s.zmin; floor[k] = s.zmax; any = true; } // open right through: nothing left here
     else if (top[k] < s.zmax || floor[k] > s.zmin) any = true;
   }
-  return any ? { top, floor } : null;
+  return any ? { top, floor, walls } : null;
+}
+
+// The wall a cutter left near a point of a cut stock. wall(x, y, i, j), with (i, j) the cell the point is in, returns how far
+// the point is on the cut side of it (negative: in the material; Infinity: no wall near), and sets wall.x, wall.y (its
+// direction, into the cut) and wall.h, the height at the point itself: the cells may lie differently, or be bigger, here.
+function wallNear(old, res) {
+  const { h, dx, dy, wnx, wny, nx, ny, rx, ry, stock: s } = old, big = Math.max(rx, ry), m = Math.max(1, Math.round(res / big));
+  const at = (x, y) => Math.max(0, Math.min(ny - 1, Math.round((y - s.ymin) / ry))) * nx + Math.max(0, Math.min(nx - 1, Math.round((x - s.xmin) / rx)));
+  function wall(x, y, i, j) {
+    const q = j * nx + i;
+    let best = Infinity, w = -1;
+    wall.h = h[q];
+    const look = (u, v) => {
+      if (u < 0 || v < 0 || u >= nx || v >= ny) return;
+      const c = v * nx + u, a = wnx[c], b = wny[c];
+      if (a === 0 && b === 0) return;
+      const ex = x - s.xmin - u * rx - dx[c], ey = y - s.ymin - v * ry - dy[c], d = ex * a + ey * b;
+      if (Math.abs(ex * b - ey * a) > 1.1 * big * m || Math.abs(d) >= Math.abs(best)) return; // (too far along the wall to tell)
+      best = d; w = c;
+    };
+    look(i, j);
+    if (w < 0) for (let v = -m; v <= m; v += m) for (let u = -m; u <= m; u += m) if (u || v) look(i + u, j + v);
+    if (w < 0) return Infinity;
+    const a = wall.x = wnx[w], b = wall.y = wny[w], own = best + (s.xmin + i * rx - x) * a + (s.ymin + j * ry - y) * b;
+    if (Math.abs(best) > 1e-5 && own * best < 0) { // the middle of the cell is on the other side of the wall
+      const side = Math.sign(best);
+      for (const f of [1, 1.5]) { const z = h[at(x + side * f * big * a, y + side * f * big * b)]; if (side > 0 ? z < h[q] - EPS : z > h[q] + EPS) { wall.h = z; break; } }
+    }
+    return best;
+  }
+  return wall;
 }
 
 // Leaves only the piece the part is in: what is not attached to it any more is taken away, as the user does by hand.

@@ -31,15 +31,19 @@ export class StockCore {
     this.work = 0; // cells visited, a machine-independent measure of effort
     this.base = null;  // starting heights, when the stock is not a full block (see start)
     this.floor = null; // height of the underside, where earlier sides cut up from below
+    this.low = null;   // where the walls of those cuts are exactly: { dx, dy, wnx, wny }, like the ones above
     this.under = null; // that underside as a height map of its own, for drawing (stockmesh.js)
   }
 
   // Start from what earlier setups left (cam/carryover.js), before anything is cut.
-  start(top, floor) {
+  start(top, floor, walls) {
     this.base = top; this.h.set(top);
+    this.baseWalls = walls?.top || null;
+    if (this.baseWalls) for (const f of ['dx', 'dy', 'wnx', 'wny']) this[f].set(this.baseWalls[f]);
     const { zmin } = this.stock;
     if (!floor.some(f => f > zmin)) return;
     this.floor = floor;
+    if (walls?.low) this.low = { ...walls.low, nx: this.nx, ny: this.ny, rx: this.rx, ry: this.ry };
     // a cell cut down to its underside is open right through
     const touch = this._touch;
     this._touch = (c0, c1, j) => {
@@ -252,7 +256,8 @@ export class StockCore {
       const a = j * nx + i0, b = j * nx + i1;
       if (s) { this.h.set(s.h.subarray(o, o + w), a); this.owner.set(s.owner.subarray(o, o + w), a); this.deep.set(s.deep.subarray(o, o + w), a); }
       else { if (this.base) this.h.set(this.base.subarray(a, b), a); else this.h.fill(this.stock.zmax, a, b); this.owner.fill(-1, a, b); this.deep.fill(0, a, b); }
-      dx.fill(0, a, b); dy.fill(0, a, b); wnx.fill(0, a, b); wny.fill(0, a, b);
+      if (!s && this.baseWalls) for (const f of ['dx', 'dy', 'wnx', 'wny']) this[f].set(this.baseWalls[f].subarray(a, b), a);
+      else { dx.fill(0, a, b); dy.fill(0, a, b); wnx.fill(0, a, b); wny.fill(0, a, b); }
       this._touch(i0, i1 - 1, j);
     }
     if (s) for (let q = 0; q < s.at.length; q++) {

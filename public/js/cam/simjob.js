@@ -22,7 +22,7 @@ export class SimJob {
     this.tl = new Timeline(job.entries, job.rapid);
     const core = this.core = new StockCore(job.stock, job.maxCells);
     this.start = start !== undefined ? start : job.carry?.length ? carryStart(core, job.carry, job.maxCells) : null;
-    if (this.start) core.start(this.start.top, this.start.floor);
+    if (this.start) core.start(this.start.top, this.start.floor, this.start.walls);
     this.types = job.entries.map(e => INTENDED_CUT.has(e.op.type));
     // (what an earlier setup cut into the part, a chamfer say, is not this job's gouge)
     this.intended = k => { const e = core.owner[k]; return e >= 0 ? this.types[e] : !!this.start && this.partZ[k] - core.h[k] > 0.05; };

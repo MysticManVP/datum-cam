@@ -25,7 +25,7 @@ function patch(edges, n = 0) {
   if (compare && done !== wasDone) core.dirty.fill(1);
   wasDone = done;
   // leftover colours are measured on the finished stock; anywhere else, use the plain height difference
-  const opts = { partZ: job.partZ, intended: job.intended, compare, excess: done ? job.excess : null };
+  const opts = { partZ: job.partZ, partRaw: job.partRaw, intended: job.intended, compare, excess: done ? job.excess : null };
   let border = false;
   for (let b = 0; b < core.cy; b++) for (let a = 0; a < core.cx; a++) {
     const q = b * core.cx + a;

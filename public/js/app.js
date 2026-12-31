@@ -2147,6 +2147,7 @@ function stopSim() {
   const { view } = sim;
   sim = null; simClient.cancel();
   viewer.setSimMesh(null); view?.dispose(); viewer.hideTool(); viewer.parkMachine(); showStill();
+  simBar('', false); // (closed while still working: the buttons were off)
   $('#simbar').classList.remove('on'); $('#cmpLegend')?.classList.add('hidden'); loadGraph.set(null);
   if (state._viewBefore) { Object.assign(state.view, state._viewBefore); state._viewBefore = null; refreshScene(); }
 }

@@ -20,6 +20,8 @@
 // opts: { zmin, zmax, threshold, minWall, minLength=3, minSegments=6, maxStd=0.15, offX, offY, boundary=true,
 //         bottom=true, maxSegments=250000, smooth=6 }
 
+import { wallOf } from '../cam/stockmesh.js';
+
 // Lookup table kept between calls (it is as big as the grid): only the entries used are cleared again.
 let table = new Int32Array(0);
 
@@ -282,7 +284,12 @@ export function extractSimEdges(h, nx, ny, x0, y0, dx, dy, opts = {}) {
 // All the edges of a simulated stock (cam/stockcore.js): those of the top and, where earlier setups cut up from below, those
 // of the underside, which is the same thing upside down (core.under, kept up to date by buildChunk).
 export function stockEdges(core) {
-  const { h, nx, ny, rx, ry, stock: s, dx, dy, floor, under: u } = core;
+  const { h, nx, ny, rx, ry, stock: s, floor, under: u, low: below } = core;
+  let { dx, dy } = core;
+  if (floor && u && below) { // walls of openings that were cut from below
+    dx = dx.slice(); dy = dy.slice();
+    for (let k = 0; k < h.length; k++) if ((below.dx[k] !== 0 || below.dy[k] !== 0) && wallOf(core, k) === below) { dx[k] = below.dx[k]; dy[k] = below.dy[k]; }
+  }
   if (!floor || !u) return extractSimEdges(h, nx, ny, s.xmin, s.ymin, rx, ry, { zmin: s.zmin, zmax: s.zmax, offX: dx, offY: dy });
   const top = extractSimEdges(h, nx, ny, s.xmin, s.ymin, rx, ry, { zmin: s.zmin, zmax: s.zmax, offX: dx, offY: dy, bottom: false, floor });
   const low = extractSimEdges(u.h, nx, ny, s.xmin, s.ymin, rx, ry, { zmin: u.stock.zmin, zmax: u.stock.zmax, offX: u.dx, offY: u.dy, bottom: false, notch: false, smooth: 40 }); // (no cutter to say where a round wall is exactly: smoother)
