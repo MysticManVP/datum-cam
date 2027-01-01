@@ -13,6 +13,17 @@ const ROUND_TOOLS = ['ball', 'bull', 'chamfer', 'vbit', 'spot', 'drill'];
 const exactTool = (ctx, allowBull) => !!ctx.tris && !ctx.noExact && !(allowBull ? ['ball', 'chamfer', 'vbit', 'spot', 'drill'] : ROUND_TOOLS).includes(ctx.tool.type);
 const EXACT_SIMPLIFY = 0.0005; // mm: only drops collinear vertices
 const arcTolOf = q => Math.min(0.003, Math.max(2e-4, (Number(q.tolerance) || 0.01) / 4)); // chord error of offset arcs, mm (<= 0.005)
+// "Both": a pass tagged with an odd turn number (ring, level) goes the other way round. Closed loops keep their start.
+function flip(p) {
+  if (!p.closed) return { ...p, pts: p.pts.slice().reverse() };
+  const n = p.loopN || p.pts.length, lap = [p.pts[0], ...p.pts.slice(1, n).reverse()], pts = [];
+  for (let k = 0; k < Math.round(p.pts.length / n); k++) pts.push(...lap);
+  return { ...p, pts, ...(p.climb === undefined ? {} : { climb: !p.climb }) };
+}
+// One way only: an open pass may not be turned round to save travel
+const applyDirection = (passes, q) => q.direction === 'both' ? passes.map(p => p.turn % 2 ? flip(p) : p)
+  : q.direction === 'climb' || q.direction === 'conventional' ? passes.map(p => p.closed ? p : { ...p, noReverse: true }) : passes;
+
 // Clipper loops have the material on their left; a climb cut keeps it on the right
 const orientExact = (pts, climb) => climb ? pts.slice().reverse() : pts;
 const exactLoops = (ctx, z, d, outerOnly) => {
@@ -316,8 +327,21 @@ function circleLoop(cx, cy, r, step, ccw = true) {
 // pass removes a constant-width strip. Convex tool-path corners are rounded to >= 0.1 D by a morphological closing.
 const sameP = (a, b) => a.X === b.X && a.Y === b.Y;
 function splitClosed(poly, region) { // closed polygon (as an open path, first point repeated) -> pieces inside region, mm
-  const out = clipOpen([poly], region);
-  if (!out.length) return [];
+  const cut = clipOpen([poly], region);
+  if (!cut.length) return [];
+  // Clipper hands open paths back turned round, which made climb cuts conventional: every piece goes the way of the polygon again
+  const at = new Map(); for (let i = 1; i < poly.length - 1; i++) at.set(poly[i].X + ',' + poly[i].Y, i);
+  const along = (p, a, b) => { // no two corners of the polygon on this piece: compare it with the side it lies on
+    let best = Infinity, dot = 1; const mx = (a.X + b.X) / 2, my = (a.Y + b.Y) / 2;
+    for (let i = 1; i < poly.length; i++) { const u = poly[i - 1], v = poly[i], dx = v.X - u.X, dy = v.Y - u.Y, l = dx * dx + dy * dy; if (!l) continue; const t = Math.max(0, Math.min(1, ((mx - u.X) * dx + (my - u.Y) * dy) / l)), d = Math.hypot(mx - u.X - t * dx, my - u.Y - t * dy); if (d < best) { best = d; dot = dx * (b.X - a.X) + dy * (b.Y - a.Y); } }
+    return dot < 0;
+  };
+  const out = cut.map(p => {
+    let first = null, back = null; for (const q of p) { const i = at.get(q.X + ',' + q.Y); if (i === undefined) continue; if (first === null) first = i; else if (i !== first) { back = i < first; break; } }
+    return (back ?? (p.length > 1 && along(p, p[0], p[1]))) ? p.slice().reverse() : p;
+  });
+  const start = out.findIndex(p => sameP(p[0], poly[0])); if (start > 0) out.unshift(...out.splice(start, 1)); // the piece at the start of the polygon first, the one at its end last
+  const end = out.findIndex((p, i) => i > 0 && sameP(p[p.length - 1], poly[0])); if (end > 0) out.push(...out.splice(end, 1));
   const last = o => o[o.length - 1];
   if (out.length === 1 && sameP(out[0][0], last(out[0])) && out[0].length >= 4) return [{ pts: toMM(out[0].slice(0, -1)), closed: true }];
   if (out.length > 1 && sameP(out[0][0], poly[0]) && sameP(last(out[out.length - 1]), poly[0])) { const m = out.pop().concat(out[0].slice(1)); out[0] = m; }
@@ -348,7 +372,7 @@ const closeLoopMM = pts => [...pts, pts[0]];
 function clearingExact(ctx) {
   const { tool, q, stock, part, tris } = ctx;
   const R = tool.diameter / 2, D = tool.diameter, so = q.stepover, al = q.axialLeave, rl = q.radialLeave;
-  const climb = q.direction !== 'conventional';
+  const climb = q.direction !== 'conventional', both = q.direction === 'both';
   const top = q.top ?? stock.zmax, bottom = q.bottom ?? part.zmin;
   const levels = levelsFrom(top, bottom, q.stepdown);
   if (q.flatDetect && ctx.H) {
@@ -457,7 +481,7 @@ function clearingExact(ctx) {
     }
     if (keep.length || off) {
       const wall = [...offsetRaw(keep, 0.02, aTol), ...(off || [])];
-      for (const path of Ci) for (const pc of splitClosed([...path, path[0]], wall)) if (polyLength(pc.closed ? closeLoopMM(pc.pts) : pc.pts) >= 0.3) region.finish.push(pc);
+      for (const path of Ci) for (const pc of splitClosed([...path, path[0]], wall)) if (polyLength(pc.closed ? closeLoopMM(pc.pts) : pc.pts) >= 0.3) region.finish.push({ ...pc, wall: true });
     }
     return region;
   };
@@ -477,7 +501,7 @@ function clearingExact(ctx) {
   const passes = [];
   let cur = [stock.xmin - R, stock.ymin - R];
   const dist = (pc, p) => { // distance from p to a piece's start (closed pieces start anywhere)
-    if (!pc.closed) return Math.hypot(pc.pts[0][0] - p[0], pc.pts[0][1] - p[1]);
+    if (!pc.closed) { const at = q => Math.hypot(q[0] - p[0], q[1] - p[1]), e = pc.pts[pc.pts.length - 1]; return both && !pc.wall ? Math.min(at(pc.pts[0]), at(e)) : at(climb ? pc.pts[0] : e); }
     let m = Infinity; const st = Math.max(1, pc.pts.length >> 6);
     for (let i = 0; i < pc.pts.length; i += st) m = Math.min(m, Math.hypot(pc.pts[i][0] - p[0], pc.pts[i][1] - p[1]));
     return m;
@@ -488,13 +512,14 @@ function clearingExact(ctx) {
       let bi = 0, bd = Infinity;
       left.forEach((pc, i) => { const d = dist(pc, cur); if (d < bd) { bd = d; bi = i; } });
       const pc = left.splice(bi, 1)[0];
-      let pts = pc.pts;
+      let pts = pc.pts, back = !climb;
+      if (both && !tag.wall) back = pc.closed ? tag.ring % 2 === 1 : Math.hypot(pts[0][0] - cur[0], pts[0][1] - cur[1]) > Math.hypot(pts[pts.length - 1][0] - cur[0], pts[pts.length - 1][1] - cur[1]);
       if (pc.closed) {
         let bk = 0, b2 = Infinity;
         for (let i = 0; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - cur[0], pts[i][1] - cur[1]); if (d < b2) { b2 = d; bk = i; } }
         if (bk) pts = [...pts.slice(bk), ...pts.slice(0, bk)];
       }
-      if (!climb) pts = pts.slice().reverse();
+      if (back) pts = pc.closed ? [pts[0], ...pts.slice(1).reverse()] : pts.slice().reverse();
       let sp = pc.closed ? simplify([...pts, pts[0]], EXACT_SIMPLIFY).slice(0, -1) : simplify(pts, EXACT_SIMPLIFY);
       if (sp.length < 2 || (pc.closed && sp.length < 3)) continue;
       passes.push({ pts: with3(sp, z), closed: pc.closed, entry: 'plunge', zTop, ...tag });
@@ -638,7 +663,7 @@ function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
       for (const [ri, d] of offs.entries()) {
         for (const c of isoLoops(B, g, d, g.res * 3)) {
           const pts = orient(simplify(c.pts, q.tolerance * 0.5), fB, false, climb);
-          levelPasses.push({ pts: with3(pts, z), closed: c.closed, entry: ri === 0 ? 'ramp' : 'ramp', zTop: zPrev, ring: ri });
+          levelPasses.push({ pts: with3(pts, z), closed: c.closed, entry: 'ramp', zTop: zPrev, ring: ri, turn: walls || ri < offs.length - 1 ? ri : 0 });
         }
       }
       if (walls) {
@@ -698,7 +723,7 @@ function clearing(ctx, mode, enclosedOnly) { // eslint-disable-line prefer-const
         }
       }
       const ks = [...groups.keys()].sort((a, b) => a - b);
-      for (const k of ks) for (const p of groups.get(k)) levelPasses.push({ ...p, group: k });
+      for (const k of ks) for (const p of groups.get(k)) levelPasses.push({ ...p, group: k, turn: p.entry === 'helix' ? 0 : k });
       // finishing pass along walls and islands at this level
       for (const c of isoLoops(B, g, g.res * 0.5, g.res * 3)) {
         const pts = orient(simplify(c.pts, q.tolerance * 0.5), fB, false, climb);
@@ -736,13 +761,14 @@ function face(ctx) {
   const lines = [];
   if (a1 <= a0) lines.push((a0 + a1) / 2);
   else { const n = Math.max(1, Math.ceil((a1 - a0) / so - 1e-6)); for (let i = 0; i <= n; i++) lines.push(a0 + (a1 - a0) * i / n); }
-  const passes = [];
+  const passes = [], way = q.direction, at = (u, v, z) => [u * ux + v * vx, u * uy + v * vy, z];
   for (const z of levels) {
+    if (way === 'climb' || way === 'conventional') { // one way: what is left to cut lies on the left going along +u, so climbing goes the other way
+      for (const v of lines) { const line = [at(s0, v, z), at(s1, v, z)]; passes.push({ pts: way === 'climb' ? line.reverse() : line, closed: false, entry: 'plunge', zTop: z, noReverse: true }); }
+      continue;
+    }
     const pts = [];
-    lines.forEach((v, i) => {
-      const s = i % 2 ? [s1, s0] : [s0, s1];
-      for (const u of s) pts.push([u * ux + v * vx, u * uy + v * vy, z]);
-    });
+    lines.forEach((v, i) => { for (const u of i % 2 ? [s1, s0] : [s0, s1]) pts.push(at(u, v, z)); });
     passes.push({ pts, closed: false, entry: 'plunge', zTop: z, noReverse: true });
   }
   return { passes, cl: null, stayDown: 0, ordered: 'as-is' };
@@ -825,15 +851,16 @@ function wallPasses(ctx, loopsByOff, levels, top, { climb, step, bottom, last = 
   }
   const fin = loopsByOff.length - 1, tabTop = bottom + (Number(q.tabHeight) || 0), tabW = (Number(q.tabWidth) || 6) + 2 * R;
   if (q.tabs && low < tabTop - 1e-6 && !ctx.tabInfo) placeTabs(ctx, loopsByOff[fin], bottom, tabTop, tabW, Math.max(0, wallRounds(ctx).rounds[0]));
-  let zPrev = top;
+  let zPrev = top, turn = 0;
   for (const [li, z] of levels.entries()) {
     const atEnd = li === levels.length - 1;
     for (const [oi, loops] of loopsByOff.entries()) {
       if (once && oi === fin && !atEnd) continue;
+      const t = own && oi === fin && fin > 0 ? 0 : turn++; // (a separate finishing pass always climbs)
       for (const lp of loops) {
         let pts = with3(lp, z);
         if (q.tabs && z < tabTop) pts = raiseTabs(pts, ctx, tabW, tabTop, step, Math.max(0, wallRounds(ctx).rounds[0]) + 0.5);
-        const pass = { pts, closed: true, entry: 'ramp', zTop: once && oi === fin ? top : zPrev, wall: true, climb };
+        const pass = { pts, closed: true, entry: 'ramp', zTop: once && oi === fin ? top : zPrev, wall: true, climb, turn: t };
         passes.push(last && atEnd && oi === fin ? springCopy(pass, q.springPasses) : pass);
       }
     }
@@ -1404,9 +1431,9 @@ function thread(ctx) {
   const userDia = Number(q.threadDia) > 0 ? Number(q.threadDia) : 0;
   const userPitch = q.pitch !== 'auto' && Number(q.pitch) > 0 ? Number(q.pitch) : 0;
   const passes = Math.min(8, Math.max(1, Math.round(Number(q.radialPasses) || 1)));
-  // Right-hand is counter-clockwise going up, or clockwise going down. Inside, from the bottom up: right-hand = CCW (climb),
-  // left-hand reverses. Outside always clockwise (climb): right-hand from the top down, left-hand from the bottom up.
-  const right = q.rightHand !== false, ccw = internal && right, down = !internal && right;
+  // Climbing is counter-clockwise inside a hole and clockwise round a boss; conventional is the other way. A right-hand thread
+  // is counter-clockwise going up or clockwise going down, a left-hand one the opposite: that decides up or down.
+  const right = q.rightHand !== false, ccw = internal === (q.direction !== 'conventional'), down = right !== ccw;
   const moves = [];
   let hole; // the centre each move belongs to: a mirrored copy moves whole holes (see applyPattern)
   const M = (t, p) => moves.push({ t, x: p[0], y: p[1], z: p[2], hole });
@@ -1477,7 +1504,7 @@ function finishPrep(ctx, toolOverride) {
   return { Cl, slope, domain, zAt, keep };
 }
 
-function rasterPasses(ctx, fp, angleDeg, zigzag) {
+function rasterPasses(ctx, fp, angleDeg, way) { // way: 'climb' or 'conventional' = every line the same way, else back and forth
   const { q } = ctx; const g = fp.Cl;
   const a = angleDeg * Math.PI / 180, ux = Math.cos(a), uy = Math.sin(a), vx = -uy, vy = ux;
   let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
@@ -1488,17 +1515,17 @@ function rasterPasses(ctx, fp, angleDeg, zigzag) {
   }
   const passes = [];
   if (!isFinite(u0)) return passes;
-  const step = g.res * 0.5;
+  const step = g.res * 0.5, oneWay = way === 'climb' || way === 'conventional';
   let line = 0;
   for (let v = v0; v <= v1 + 1e-9; v += q.stepover, line++) {
     const pts = [];
     for (let u = u0; u <= u1 + 1e-9; u += step) pts.push([u * ux + v * vx, u * uy + v * vy]);
     const runs = clipPolyline(pts, fp.keep, false);
-    const rev = zigzag && line % 2 === 1;
+    const rev = oneWay ? way === 'climb' : line % 2 === 1; // (what is left to cut lies on the left going along +u)
     const list = rev ? runs.reverse() : runs;
     for (const r of list) {
       const p3 = with3(rev ? r.pts.reverse() : r.pts, fp.zAt);
-      passes.push({ pts: simplify(p3, q.tolerance), closed: false, entry: 'plunge', noReverse: !zigzag });
+      passes.push({ pts: simplify(p3, q.tolerance), closed: false, entry: 'plunge', noReverse: oneWay });
     }
   }
   return passes;
@@ -1578,7 +1605,7 @@ function waterline(ctx, fp, levels, slopeMin, slopeMax, rampMode) {
       return i >= 0 && j >= 0 && i < nx && j < ny && dil[j * nx + i] === 1;
     };
   };
-  for (const z of levels) {
+  for (const [turn, z] of levels.entries()) {
     if (exact) {
       // exact: offset of the mesh slice at this level by the tool radius, then the same keep filter
       try {
@@ -1595,7 +1622,7 @@ function waterline(ctx, fp, levels, slopeMin, slopeMax, rampMode) {
             let s = 0;
             p3 = r.pts.map((p, i) => { if (i) s += Math.hypot(p[0] - r.pts[i - 1][0], p[1] - r.pts[i - 1][1]); const zz = zPrev + (z - zPrev) * (s / L); return [p[0], p[1], Math.max(zz, fp.zAt(p[0], p[1]))]; });
           } else p3 = with3(r.pts, z);
-          passes.push({ pts: simplify(p3, EXACT_SIMPLIFY), closed: r.closed && !rampMode, entry: 'plunge', zTop: z, level: z, ...(r.closed && !rampMode ? { wall: true, climb } : {}) });
+          passes.push({ pts: simplify(p3, EXACT_SIMPLIFY), closed: r.closed && !rampMode, entry: 'plunge', zTop: z, level: z, turn, ...(r.closed && !rampMode ? { wall: true, climb } : {}) });
         }
         zPrev = z;
         continue;
@@ -1631,7 +1658,7 @@ function waterline(ctx, fp, levels, slopeMin, slopeMax, rampMode) {
           let s = 0;
           p3 = r.pts.map((p, i) => { if (i) s += Math.hypot(p[0] - r.pts[i - 1][0], p[1] - r.pts[i - 1][1]); const zz = zPrev + (z - zPrev) * (s / L); return [p[0], p[1], Math.max(zz, fp.zAt(p[0], p[1]))]; });
         } else p3 = with3(r.pts, z);
-        passes.push({ pts: simplify(p3, q.tolerance), closed: r.closed && !rampMode, entry: 'plunge', zTop: z, level: z, ...(r.closed && !rampMode ? { wall: true, climb } : {}) });
+        passes.push({ pts: simplify(p3, q.tolerance), closed: r.closed && !rampMode, entry: 'plunge', zTop: z, level: z, turn, ...(r.closed && !rampMode ? { wall: true, climb } : {}) });
       }
     }
     zPrev = z;
@@ -1697,11 +1724,11 @@ function scallopPasses(ctx, fp) {
   const fd = (x, y) => sampleArr(dist, g, x, y);
   const climb = q.direction !== 'conventional';
   const passes = [];
-  for (let d = q.stepover * 0.5; d < max; d += q.stepover) {
+  for (let d = q.stepover * 0.5, turn = 0; d < max; d += q.stepover, turn++) {
     for (const c of isoLoops(dist, g, d, g.res * 3)) {
-      const pts = orient(c.pts, fd, false, climb);
+      const pts = orient(c.pts, fd, true, climb); // (from the edge inwards: what is left to cut lies inside)
       for (const r of clipPolyline(densify(pts, g.res * 0.5, c.closed), fp.keep, c.closed))
-        passes.push({ pts: simplify(with3(r.pts, fp.zAt), q.tolerance), closed: r.closed, entry: 'plunge' });
+        passes.push({ pts: simplify(with3(r.pts, fp.zAt), q.tolerance), closed: r.closed, entry: 'plunge', turn });
     }
   }
   return passes;
@@ -1721,10 +1748,10 @@ function domainCenter(fp, q) {
 
 function spiral(ctx, fp) {
   const { q } = ctx; const { cx, cy, rmax } = domainCenter(fp, q);
-  const pts = [];
+  const pts = [], turn = q.direction === 'conventional' ? -1 : 1; // (outwards, what is left to cut lies outside)
   const res = fp.Cl.res * 0.5;
   for (let th = 0, r = 0; r <= rmax; ) {
-    pts.push([cx + r * Math.cos(th), cy + r * Math.sin(th)]);
+    pts.push([cx + r * Math.cos(th), cy + turn * r * Math.sin(th)]);
     th += res / Math.max(r, res * 2);
     r = q.stepover * th / (2 * Math.PI);
   }
@@ -1739,7 +1766,7 @@ function radial(ctx, fp) {
   for (let a = 0; a < 360 - 1e-6; a += step, n++) {
     const t = a * Math.PI / 180, pts = [];
     for (let r = r0; r <= rmax; r += fp.Cl.res * 0.5) pts.push([cx + r * Math.cos(t), cy + r * Math.sin(t)]);
-    if (n % 2) pts.reverse();
+    if (q.direction === 'climb' || q.direction !== 'conventional' && n % 2) pts.reverse();
     for (const r of clipPolyline(pts, fp.keep, false)) passes.push({ pts: simplify(with3(r.pts, fp.zAt), q.tolerance), closed: false, entry: 'plunge' });
   }
   return passes;
@@ -1758,12 +1785,12 @@ function morphedSpiral(ctx, fp) {
   const maxR = Math.max(...Rb);
   const turns = Math.max(1, Math.ceil(maxR / q.stepover));
   const total = turns * 2 * Math.PI;
-  const pts = [];
+  const pts = [], climb = q.direction === 'climb'; // (inwards, what is left to cut lies inside)
   for (let phi = 0; phi <= total; ) {
-    const ai = ((phi / (2 * Math.PI)) * NA) % NA, a0 = Math.floor(ai), a1 = (a0 + 1) % NA, f = ai - a0;
+    const th = climb ? total - phi : phi, ai = ((th / (2 * Math.PI)) * NA) % NA, a0 = Math.floor(ai), a1 = (a0 + 1) % NA, f = ai - a0;
     const rb = Rb[a0] * (1 - f) + Rb[a1] * f;
     const r = rb * (1 - phi / total);
-    pts.push([cx + r * Math.cos(phi), cy + r * Math.sin(phi)]);
+    pts.push([cx + r * Math.cos(th), cy + r * Math.sin(th)]);
     phi += (g.res * 0.5) / Math.max(r, g.res * 2);
   }
   return clipPolyline(pts, fp.keep, false).map(r => ({ pts: simplify(with3(r.pts, fp.zAt), q.tolerance), closed: false, entry: 'plunge' }));
@@ -1868,7 +1895,7 @@ function flatOps(ctx, full) {
         const parts = isWall && ex ? clipPolyline(densify(oriented, g.res * 0.5, c.closed), (x, y) => !near(x, y), c.closed).map(r => ({ pts: simplify(r.pts, 0.005), closed: r.closed })) : [{ pts: oriented, closed: c.closed }];
         for (const r of parts) {
           if (r.pts.length < 2) continue;
-          const pass = { pts: with3(r.pts, z3), closed: r.closed, entry: 'plunge', zTop: f.z + 1 };
+          const pass = { pts: with3(r.pts, z3), closed: r.closed, entry: 'plunge', zTop: f.z + 1, turn: full ? offs.length - 1 - oi : oi };
           if (r.closed && isWall) { pass.wall = true; pass.climb = climb; }
           // spring passes (flat): repeat the ring next to the wall (the last one, offsets run inside-out)
           passes.push(full && oi === offs.length - 1 ? springCopy(pass, q.springPasses) : pass);
@@ -1928,6 +1955,11 @@ function vcarve(ctx) {
 
 // ---------------------------------------------------------------- dispatcher
 export function runStrategy(type, ctx) {
+  const out = strategy(type, ctx);
+  if (out.passes) out.passes = applyDirection(out.passes, ctx.q);
+  return out;
+}
+function strategy(type, ctx) {
   const { q, part, stock } = ctx;
   switch (type) {
     case 'face': return face(ctx);
@@ -1960,7 +1992,7 @@ export function runStrategy(type, ctx) {
     case 'bore': return bore(ctx);
     case 'circular': return circular(ctx);
     case 'thread': return thread(ctx);
-    case 'parallel': { const fp = finishPrep(ctx); return { passes: overPart(ctx, rasterPasses(ctx, fp, Number(q.angle) || 0, q.zigzag !== false)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
+    case 'parallel': { const fp = finishPrep(ctx); return { passes: overPart(ctx, rasterPasses(ctx, fp, Number(q.angle) || 0, q.direction)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'as-is' }; }
     case 'scallop': { const fp = finishPrep(ctx); return { passes: overPart(ctx, scallopPasses(ctx, fp)), cl: fp.Cl, stayDown: q.stayDown, ordered: 'nn' }; }
     case 'contour': case 'ramp': {
       const fp = finishPrep(ctx, null);
@@ -1980,7 +2012,7 @@ export function runStrategy(type, ctx) {
     case 'steepShallow': {
       const t = q.threshold === '' || q.threshold == null || !Number.isFinite(Number(q.threshold)) ? 40 : Math.min(90, Math.max(0, Number(q.threshold))); // 0 is a valid angle
       const fpS = finishPrep({ ...ctx, q: { ...q, minSlope: 0, maxSlope: t + 2 } });
-      const shallow = q.shallowMode === 'parallel' ? rasterPasses(ctx, fpS, 45, true) : scallopPasses(ctx, fpS);
+      const shallow = q.shallowMode === 'parallel' ? rasterPasses(ctx, fpS, 45, q.direction) : scallopPasses(ctx, fpS);
       const fpA = finishPrep({ ...ctx, q: { ...q, minSlope: 0, maxSlope: 90 } });
       const levels = addFloorLevels(ctx, mergeWaterlineLevels(ctx, levelsFrom(q.top ?? part.zmax, q.bottom ?? part.zmin, q.stepdown)), q.top ?? part.zmax, q.bottom ?? part.zmin);
       const steep = overPart(ctx, waterline(ctx, fpA, levels, t, 90, false), 0);

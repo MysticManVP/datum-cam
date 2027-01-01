@@ -42,6 +42,17 @@ app.whenReady().then(async () => {
   const turn = () => run("q('.vcube-box').style.transform"), before = await turn();
   await run("q('.vcube button[data-zone=top]').click(); 1"); await until(`q('.vcube-box').style.transform !== ${JSON.stringify(before)}`, 'looking from the top'); await wait(1500); await shot('cube');
 
+  step('Cut direction: picked under Passes, and the toolpath follows');
+  await run("button('Face').click(); 1"); await until("q('.props .tab[data-t=Passes]')", 'the new Face operation'); await quiet();
+  const passes = () => run("q('.props .tab[data-t=Passes]').click(); (() => { const d = q('#f_direction'); return { at: d.value, all: [...d.options].map(o => o.value), label: q('label[for=f_direction]').firstChild.textContent }; })()");
+  const cutTime = () => run("[...document.querySelectorAll('.props .stat')].find(e => /machining time/.test(e.textContent))?.textContent");
+  assert.deepEqual(await passes(), { at: 'both', all: ['climb', 'conventional', 'both'], label: 'Cut direction' });
+  if (!await cutTime()) { await run("q('#genOne').click(); 1"); await until("/machining time/.test(q('.props').textContent)", 'the Face toolpath'); await quiet(); }
+  const bothTime = await cutTime(); await passes(); await shot('direction');
+  await run("(() => { const d = q('#f_direction'); d.value = 'climb'; d.dispatchEvent(new Event('change')); })(); 1"); await wait(600); await quiet();
+  assert.equal((await passes()).at, 'climb'); assert.notEqual(await cutTime(), bothTime, 'one way takes another time than back and forth'); await shot('direction-climb');
+  await run("[...document.querySelectorAll('#tree .node.op')].at(-1).click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); 1"); await wait(400); assert.deepEqual(await names(), [], 'the trial operation is gone again');
+
   step('Holes without a tool: which one to get, added with one click');
   await search('Instant plan'); await until("!q('.aitask') && q('#modal .modal-foot')", 'plan'); await wait(400);
   assert.match(await run("q('#modal').innerText"), /HOLES? YOU HAVE NO TOOL FOR/); assert.doesNotMatch(await run("q('#modal').innerText"), /holes are left out/, 'said once');

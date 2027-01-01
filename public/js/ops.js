@@ -15,7 +15,11 @@ const leaves = [
 ];
 const tol = { key: 'tolerance', label: 'Tolerance', unit: 'mm', tab: P, def: 0.02 };
 const res = { key: 'resolution', label: 'Grid resolution', unit: 'mm', tab: P, def: 0, help: '0 = automatic (finer = slower, more accurate)' };
-const dir = { key: 'direction', label: 'Direction', tab: P, type: 'select', options: ['climb', 'conventional'], def: 'climb' };
+// Which way the cutter goes along the material. dir: with back and forth; dirOne: one path, so only the two ways.
+const DIR_HELP = 'Climb: smoother finish, best on rigid machines. Conventional: pulls less on a loose machine.';
+const dir = { key: 'direction', label: 'Cut direction', tab: P, type: 'select', options: ['climb', 'conventional', 'both'], def: 'climb', help: DIR_HELP + ' Both: every other ring or level goes the other way; a separate finishing pass still climbs' };
+const dirOne = { ...dir, options: ['climb', 'conventional'], help: DIR_HELP };
+const dirLines = { ...dir, def: 'both', help: DIR_HELP + ' Both: back and forth, the fastest. One way lifts and goes back after every line' };
 const stepover = (def = 'auto') => ({ key: 'stepover', label: 'Stepover', unit: 'mm', tab: P, def, help: 'Capped by machine max width of cut' });
 const stepdown = (def = 'auto') => ({ key: 'stepdown', label: 'Max stepdown', unit: 'mm', tab: P, def, help: 'Capped by machine max depth of cut' });
 const stepUps = { key: 'stepUps', label: 'Step-up passes', tab: P, def: 'auto', help: 'Extra upward passes between deep levels to remove the stair-steps on slopes' };
@@ -68,7 +72,7 @@ const slopeRange = [
 export const OPS = {
   // ---------------- 2D ----------------
   face: { name: 'Face', group: '2D', icon: 'face', desc: 'Flatten the top of the stock', tools: ['flat', 'face'],
-    params: [...heights, area, stepover('auto'), stepdown('auto'), { key: 'passExtension', label: 'Pass extension', unit: 'mm', tab: P, def: 2 }, ...leaves.slice(1), { key: 'angle', label: 'Pass direction', unit: '°', tab: P, def: 0 }, ...ramp] },
+    params: [...heights, area, dirLines, stepover('auto'), stepdown('auto'), { key: 'passExtension', label: 'Pass extension', unit: 'mm', tab: P, def: 2 }, ...leaves.slice(1), { key: 'angle', label: 'Pass angle', unit: '°', tab: P, def: 0 }, ...ramp] },
   adaptive2d: { name: '2D Adaptive', group: '2D', icon: 'adaptive', desc: 'Constant-engagement clearing to a single floor', tools: ['flat', 'bull'],
     params: [...heights, area, stepover('auto'), stepdown('auto'), stepUps, ...leaves, dir, { key: 'flatDetect', label: 'Flat area detection', tab: P, type: 'bool', def: true }, rest, res, ...ramp] },
   pocket2d: { name: '2D Pocket', group: '2D', icon: 'pocket', desc: 'Clear enclosed pockets', tools: ['flat', 'bull'],
@@ -96,17 +100,17 @@ export const OPS = {
       { key: 'pitch', label: 'Pitch', unit: 'mm', tab: G, def: 'auto', help: 'auto = the standard pitch for the thread' },
       { key: 'internal', label: 'Internal thread', tab: G, type: 'bool', def: true },
       { key: 'rightHand', label: 'Right-hand', tab: G, type: 'bool', def: true }, { key: 'threadDepth', label: 'Thread length', unit: 'mm', tab: G, def: 0, help: '0 = full hole depth' },
-      { key: 'radialPasses', label: 'Radial passes', tab: P, def: 2, help: 'Cuts the thread depth in this many steps; the last one is at full depth' },
+      dirOne, { key: 'radialPasses', label: 'Radial passes', tab: P, def: 2, help: 'Cuts the thread depth in this many steps; the last one is at full depth' },
       { key: 'springPass', label: 'Spring pass', tab: P, type: 'bool', def: true, help: 'Repeats the final pass to clean up after the cutter bends' }] },
   bore: { name: 'Bore', group: '2D', icon: 'bore', desc: 'Helical boring of holes', tools: ['flat', 'bull'],
-    params: [...heights, ...holeSel, { key: 'pitch', label: 'Helix pitch', unit: 'mm', tab: P, def: 'auto' }, ...leaves.slice(0, 1), { key: 'finishPass', label: 'Finishing circle', tab: P, type: 'bool', def: true }, spring(1)] },
+    params: [...heights, ...holeSel, dirOne, { key: 'pitch', label: 'Helix pitch', unit: 'mm', tab: P, def: 'auto' }, ...leaves.slice(0, 1), { key: 'finishPass', label: 'Finishing circle', tab: P, type: 'bool', def: true }, spring(1)] },
   circular: { name: 'Circular', group: '2D', icon: 'circular', desc: 'Circular pocket clearing of round holes', tools: ['flat', 'bull'],
-    params: [...heights, ...holeSel, stepover('auto'), stepdown('auto'), ...leaves.slice(0, 1)] },
+    params: [...heights, ...holeSel, dirOne, stepover('auto'), stepdown('auto'), ...leaves.slice(0, 1)] },
   engrave: { name: 'Engrave', group: '2D', icon: 'engrave', desc: 'V-bit engraving along picked path or top edges', tools: ['vbit', 'chamfer', 'ball'],
     params: [...heights, points, { key: 'depth', label: 'Engrave depth', unit: 'mm', tab: G, def: 0.4 }, { key: 'edgeZ', label: 'Edge height (blank = part top)', unit: 'mm', tab: G, def: null }, res] },
   chamfer2d: { name: '2D Chamfer', group: '2D', icon: 'chamfer', desc: 'Chamfer / deburr part edges with a V tool', tools: ['vbit', 'chamfer'],
     params: [...heights, { key: 'width', label: 'Chamfer width', unit: 'mm', tab: G, def: 0.5 }, { key: 'tipOffset', label: 'Tip offset', unit: 'mm', tab: G, def: 0.3 },
-      { key: 'edgeZ', label: 'Edge height (blank = part top)', unit: 'mm', tab: G, def: null }, { key: 'side', label: 'Edges', tab: G, type: 'select', options: ['all edges', 'outer only'], def: 'all edges' }, dir, res] },
+      { key: 'edgeZ', label: 'Edge height (blank = part top)', unit: 'mm', tab: G, def: null }, { key: 'side', label: 'Edges', tab: G, type: 'select', options: ['all edges', 'outer only'], def: 'all edges' }, dirOne, res] },
   vcarve: { name: 'V-Carve', group: '2D', icon: 'engrave', desc: 'V-bit carving of recessed shapes (signs, inlays)', tools: ['vbit', 'chamfer'],
     params: [...heights, { key: 'region', label: 'Carve', tab: G, type: 'select', options: ['recessed shapes', 'around raised shapes (plug)'], def: 'recessed shapes' },
       { key: 'flatDepth', label: 'Max (flat) depth', unit: 'mm', tab: G, def: 0, help: '0 = unlimited (pure V)' }, { key: 'startDepth', label: 'Start depth', unit: 'mm', tab: G, def: 0, help: 'For inlay plugs' },
@@ -135,7 +139,7 @@ export const OPS = {
     params: [...heights, area, { key: 'threshold', label: 'Threshold angle', unit: '°', tab: G, def: 40 }, stepover('auto'), stepdown('auto'),
       { key: 'shallowMode', label: 'Shallow pattern', tab: P, type: 'select', options: ['scallop', 'parallel'], def: 'scallop' }, ...leaves, dir, tol, res, ...ramp] },
   parallel: { name: 'Parallel', group: '3D', icon: 'parallel', desc: 'Raster finishing', tools: ['ball', 'bull', 'flat'],
-    params: [...heights, area, stepover('auto'), { key: 'angle', label: 'Pass direction', unit: '°', tab: P, def: 45 }, { key: 'zigzag', label: 'Both ways (zig-zag)', tab: P, type: 'bool', def: true }, ...slopeRange, ...leaves, tol, res, ...ramp] },
+    params: [...heights, area, dirLines, stepover('auto'), { key: 'angle', label: 'Pass angle', unit: '°', tab: P, def: 45 }, ...slopeRange, ...leaves, tol, res, ...ramp] },
   contour: { name: 'Contour', group: '3D', icon: 'waterline', desc: 'Waterline finishing of steep walls', tools: ['ball', 'bull', 'flat'],
     params: [...heights, area, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, { key: 'maxSlope', label: 'Max contact angle', unit: '°', tab: G, def: 90 }, ...leaves, dir, spring(1), tol, res, ...ramp] },
   scallop: { name: 'Scallop', group: '3D', icon: 'scallop', desc: 'Constant 3D stepover finishing', tools: ['ball', 'bull'],
@@ -147,14 +151,14 @@ export const OPS = {
   flat: { name: 'Flat', group: '3D', icon: 'flat', desc: 'Clear all detected flat floors', tools: ['flat', 'bull'],
     params: [...heights, stepover('auto'), ...leaves, dir, spring(0), res, ...ramp] },
   ramp: { name: 'Ramp', group: '3D', icon: 'ramp', desc: 'Continuous ramping waterline for steep walls', tools: ['ball', 'bull', 'flat'],
-    params: [...heights, area, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, ...leaves, dir, tol, res, ...ramp] },
+    params: [...heights, area, stepdown('auto'), { key: 'minSlope', label: 'Min contact angle', unit: '°', tab: G, def: 30 }, ...leaves, dirOne, tol, res, ...ramp] },
   spiral: { name: 'Spiral', group: '3D', icon: 'spiral', desc: 'Spiral finishing from a centre point', tools: ['ball', 'bull'],
-    params: [...heights, area, stepover('auto'), { key: 'centerX', label: 'Centre X (blank = auto)', unit: 'mm', tab: G, def: null }, { key: 'centerY', label: 'Centre Y (blank = auto)', unit: 'mm', tab: G, def: null }, ...slopeRange, ...leaves, tol, res, ...ramp] },
+    params: [...heights, area, dirOne, stepover('auto'), { key: 'centerX', label: 'Centre X (blank = auto)', unit: 'mm', tab: G, def: null }, { key: 'centerY', label: 'Centre Y (blank = auto)', unit: 'mm', tab: G, def: null }, ...slopeRange, ...leaves, tol, res, ...ramp] },
   radial: { name: 'Radial', group: '3D', icon: 'radial', desc: 'Spoke-pattern finishing', tools: ['ball', 'bull'],
-    params: [...heights, area, { key: 'angleStep', label: 'Angular step', unit: '°', tab: P, def: 2 }, { key: 'innerRadius', label: 'Inner radius', unit: 'mm', tab: P, def: 2 },
+    params: [...heights, area, dirLines, { key: 'angleStep', label: 'Angular step', unit: '°', tab: P, def: 2 }, { key: 'innerRadius', label: 'Inner radius', unit: 'mm', tab: P, def: 2 },
       { key: 'centerX', label: 'Centre X (blank = auto)', unit: 'mm', tab: G, def: null }, { key: 'centerY', label: 'Centre Y (blank = auto)', unit: 'mm', tab: G, def: null }, ...leaves, tol, res, ...ramp] },
   morphedSpiral: { name: 'Morphed Spiral', group: '3D', icon: 'morph', desc: 'Spiral that morphs to the machining boundary', tools: ['ball', 'bull'],
-    params: [...heights, area, stepover('auto'), ...slopeRange, ...leaves, tol, res, ...ramp] },
+    params: [...heights, area, dirOne, stepover('auto'), ...slopeRange, ...leaves, tol, res, ...ramp] },
   project: { name: 'Project', group: '3D', icon: 'project', desc: 'Project picked curve onto the surface', tools: ['ball', 'vbit', 'flat'],
     params: [...heights, points, { key: 'depth', label: 'Depth below surface', unit: 'mm', tab: G, def: 0.3 }, tol, res, ...ramp] },
 };
@@ -170,6 +174,15 @@ export function opDefaults(type) {
   return o;
 }
 
+// Jobs, templates and AI answers from before "Cut direction" was there keep their toolpaths: this fills in what they did.
+export function oldDirection(type, params) {
+  if (!params || 'direction' in params || !OPS[type]?.params.some(p => p.key === 'direction')) return params;
+  const { zigzag, ...rest } = params;
+  const direction = type === 'parallel' ? (zigzag === false || zigzag === 'false' ? 'conventional' : 'both') : type === 'face' || type === 'radial' ? 'both'
+    : type === 'morphedSpiral' || type === 'thread' && rest.internal !== false && rest.rightHand === false ? 'conventional' : 'climb';
+  return { ...rest, direction };
+}
+
 // Plain-English explanations shown in the inspector ("What is this?").
 export const HELP = {
   tap: 'Cuts an internal screw thread in a hole you drilled first (use the tap drill size from a chart, e.g. 5 mm for M6). Floating holder: the tap goes down at exactly one thread pitch per turn and a spring-loaded holder absorbs small errors — works on any machine. Rigid: the machine keeps the spindle and Z in lock-step. NOTE: grbl and grblHAL cannot do synchronized (rigid) tapping — use a floating / tension-compression tap holder, or a Thread mill instead. Go slow and use cutting oil in steel.',
@@ -180,7 +193,7 @@ export const HELP = {
   contour2d: 'Cuts around the outside (or inside) of your part — used to cut parts free. Add tabs or an onion skin so the part doesn’t break loose at the end. Walls: “Every level” also cleans each step of a stepped part (a boss on a plate) down to its own floor, not just the outer outline.',
   slot: 'Cuts a slot the width of your bit along a line you click.',
   trace: 'Runs the tip of the bit exactly along the line you click — handy for grooves and decorative lines.',
-  thread: 'Cuts screw threads inside holes with a thread mill, spiralling up one thread pitch per turn. It works out the thread from the hole size (a 4.2 mm hole gets M5×0.8), cuts it in a few passes, and only threads holes drilled to a tap-drill size. Unlike tapping, any spindle speed works, and a broken cutter never gets stuck in the part.',
+  thread: 'Cuts screw threads inside holes with a thread mill, spiralling one thread pitch per turn. It works out the thread from the hole size (a 4.2 mm hole gets M5×0.8), cuts it in a few passes, and only threads holes drilled to a tap-drill size. Unlike tapping, any spindle speed works, and a broken cutter never gets stuck in the part.',
   bore: 'Makes accurate round holes larger than the bit by spiralling down (helix), then a clean-up circle at the bottom.',
   circular: 'Clears round pockets with rings that grow outward from the centre.',
   engrave: 'Engraves along lines or the top edges with a V-bit at a set depth.',
@@ -190,7 +203,7 @@ export const HELP = {
   adaptive: 'Modern 3D roughing: removes most of the material in deep, thin, constant-load cuts while leaving a little extra for finishing. The best first step for 3D parts.',
   pocket: 'Older-style 3D roughing using rings of offsets. Simpler than adaptive but loads the bit more in corners.',
   steepShallow: 'One finishing pass that is smart about slopes: horizontal rings on steep walls and an even pattern on gentle areas.',
-  parallel: 'Finishes surfaces with straight back-and-forth lines — great for gentle curves, weaker on steep walls.',
+  parallel: 'Finishes surfaces with straight lines, back and forth or one way — great for gentle curves, weaker on steep walls.',
   contour: 'Finishes steep walls with horizontal rings at many heights (waterline). Pair it with parallel or scallop for flat areas.',
   scallop: 'Finishing with an even spacing measured along the surface, so curved areas get the same smooth finish as flat ones.',
   pencil: 'Cleans out inside corners and fillets that a bigger tool couldn’t reach, running a ball-nose along the creases.',

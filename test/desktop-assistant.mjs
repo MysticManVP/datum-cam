@@ -91,7 +91,7 @@ app.whenReady().then(async () => {
     { reply: 'Done!', asked: true, actions: [{ action: 'update', id: 'cutout', params: { stepDown: 1.5, direction: 'backwards' } }, { action: 'update', id: 'nope', params: {} }, { action: 'explode' }] },
     { reply: 'Fixed the names', asked: true, actions: [{ action: 'update', id: 'cutout', params: { stepdown: '1.5 mm', direction: 'Conventional' } }] }]));
   assert.equal(r.asked, 2); const again = await run('window.prompts[1]'); for (const re of [/no setting called “stepDown”/, /climb, conventional/, /no operation with id “nope”/, /can’t do “explode”/, /What really changed: nothing/]) assert.match(again, re);
-  assert.match(r.said, /Max stepdown 2 → 1.5/); assert.match(r.said, /Direction climb → conventional/); assert.doesNotMatch(r.said, /✗/);
+  assert.match(r.said, /Max stepdown 2 → 1.5/); assert.match(r.said, /Cut direction climb → conventional/); assert.doesNotMatch(r.said, /✗/);
   assert.deepEqual(await run(`(p => [p.stepdown, p.direction])(${op}.params)`), [1.5, 'conventional']);
 
   step('The assistant: says so when nothing happened');

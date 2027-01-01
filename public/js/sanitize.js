@@ -1,4 +1,5 @@
 import { cleanVise } from './vise.js';
+import { oldDirection } from './ops.js';
 // Cleans data that comes from outside the running app (saved projects, project and bundle files, tool
 // libraries, AI answers) before it is used: numbers become numbers, names lose control characters and are
 // capped, ids are plain, unknown fields are dropped. The page also escapes what it shows; this is the second
@@ -42,7 +43,7 @@ export function cleanFeeds(f) {
 export function cleanOp(op, ops, newId) {
   if (!op || typeof op !== 'object' || !Object.hasOwn(ops, op.type)) return null;
   const allowed = new Set(ops[op.type].params.map(p => p.key)), params = {};
-  for (const [k, v] of Object.entries(op.params || {})) if (allowed.has(k)) params[k] = cleanValue(v, k);
+  for (const [k, v] of Object.entries(oldDirection(op.type, op.params || {}))) if (allowed.has(k)) params[k] = cleanValue(v, k);
   if (['face', 'adaptive', 'adaptive2d', 'pocket', 'contour', 'ramp', 'steepShallow', 'parallel', 'scallop', 'spiral', 'radial', 'morphedSpiral'].includes(op.type) && !('area' in params)) params.area = 'whole stock'; // the same for this one
   if (op.type === 'pocket' && !('flatDetect' in params)) params.flatDetect = false; // and this one
   if (op.type === 'contour2d' && !('wallFinish' in params)) params.wallFinish = 'off'; // saved before this setting existed: keep its toolpath

@@ -1,4 +1,5 @@
 // Operation templates: pure helpers (no DOM) so they can be unit-tested.
+import { oldDirection } from './ops.js';
 export const TEMPLATE_FORMAT = 'datum-cam-template';
 
 const TOOL_KEYS = ['type', 'diameter', 'cornerRadius', 'angle', 'pitch', 'flutes', 'fluteLength', 'name'];
@@ -22,7 +23,7 @@ export function findMatchingTool(tools, spec) {
 // Clears everything that only makes sense for the part the template was saved from.
 // Returns { params, reset: [labels of what was reset] }.
 export function resetPartParams(type, params, OPS, opDefaults) {
-  const def = opDefaults(type), out = { ...(params || {}) }, reset = [];
+  const def = opDefaults(type), out = { ...oldDirection(type, params || {}) }, reset = [];
   for (const p of OPS[type].params) {
     if (!(p.key in out)) continue;
     if (p.type === 'points') {

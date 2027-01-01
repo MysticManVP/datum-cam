@@ -15,6 +15,7 @@ import { holderGeom } from '../tools.js';
 import { StockCore } from './stockcore.js';
 import { carryStart, pieceBox } from './carryover.js';
 import { leftToCut } from './lefttocut.js';
+import { oldDirection } from '../ops.js';
 
 let model = null;          // { tris: Float32Array, bounds, shapes: exact CAD shapes or null }
 const hmCache = new Map(); // key -> heightmap
@@ -483,7 +484,7 @@ function generate(msg) {
   if (!model) throw new Error('No part loaded');
   const t0 = performance.now();
   const { op, tool, machine, stock, fixtures } = msg;
-  const { q, warn } = resolveParams(op.type, op.params || {}, tool, machine || {});
+  const { q, warn } = resolveParams(op.type, oldDirection(op.type, op.params || {}), tool, machine || {});
   const margin = tool.diameter / 2 + 3;
   const mapped = op.params?.patternType && op.params.patternType !== 'none' ? stock : mapArea(op.type, q, tool, stock, model.bounds);
   const res = autoRes(op.type, tool, q, mapped, margin);
