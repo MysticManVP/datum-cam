@@ -1,6 +1,6 @@
 {
   "name": "datum-cam",
-  "version": "4.4.0",
+  "version": "4.4.1",
   "description": "AI-assisted CAM for CNC machines using Claude / ChatGPT subscriptions via their CLIs",
   "main": "electron/main.js",
   "scripts": {
@@ -10,7 +10,7 @@
     "samples": "node scripts/make-sample.mjs && node scripts/make-sample-machine.mjs",
     "app": "electron .",
     "dist": "node scripts/make-icon.mjs && npm run samples && node scripts/prepare-dist.mjs && electron-builder --win --x64 --publish never",
-    "test:desktop": "electron test/desktop-smoke.mjs && electron test/desktop-plancheck.mjs && electron test/desktop-planning.mjs && electron test/desktop-assistant.mjs && electron test/desktop-layout.mjs && electron test/desktop-tabs.mjs && electron test/desktop-setup.mjs && electron test/desktop-sides.mjs && electron test/desktop-features.mjs && electron test/desktop-viewcube.mjs",
+    "test:desktop": "electron test/desktop-smoke.mjs && electron test/desktop-plancheck.mjs && electron test/desktop-planning.mjs && electron test/desktop-assistant.mjs && electron test/desktop-layout.mjs && electron test/desktop-tabs.mjs && electron test/desktop-setup.mjs && electron test/desktop-sides.mjs && electron test/desktop-zero.mjs && electron test/desktop-features.mjs && electron test/desktop-viewcube.mjs",
     "test:stress": "node scripts/make-test-part.mjs && node test/bracket.stress.mjs"
   },
   "keywords": [],

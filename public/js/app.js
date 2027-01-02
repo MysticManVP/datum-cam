@@ -161,11 +161,12 @@ function stockBox() {
   if (!state.part) return null;
   return stockAround(state.part.bounds, state.stock);
 }
-// The corner or centre can be one of the stock or of the finished part. Up and down it is always the stock's surface or the
-// table: that is what can be touched off on, and the part's own top may still be inside the material.
+// The corner or centre can be one of the stock or of the finished part. Up and down, "stock" is the top of the block as it
+// came, and "part" is the top of what is over the part now: that is what can be touched off on. They differ once an earlier setup
+// has faced it. The table is the same for both.
 function wcsPoint() {
   const box = stockBox(), b = state.part?.bounds; if (!box) return [0, 0, 0];
-  const s = state.stock.wcsOn === 'part' && b ? { ...box, xmin: b.xmin, xmax: b.xmax, ymin: b.ymin, ymax: b.ymax } : box;
+  const s = state.stock.wcsOn === 'part' && b ? { ...box, xmin: b.xmin, xmax: b.xmax, ymin: b.ymin, ymax: b.ymax, zmax: topNow() ?? box.zmax } : box;
   switch (state.stock.wcs) {
     case 'top-center': return [(s.xmin + s.xmax) / 2, (s.ymin + s.ymax) / 2, s.zmax];
     case 'top-front-right': return [s.xmax, s.ymin, s.zmax];
@@ -176,6 +177,33 @@ function wcsPoint() {
     case 'part origin': return [0, 0, 0];
     default: return [s.xmin, s.ymin, s.zmax];
   }
+}
+// The top of the material over the part after the setups before this one; null in the first setup, or while it is not known
+function topNow() {
+  const left = setupIndex() > 0 && state.part ? leftNow() : null;
+  return left ? Math.min(stockBox().zmax, state.part.bounds.zmax + left.top) : null;
+}
+const zeroOnTop = () => state.stock.wcs !== 'part origin' && !/^bottom/.test(state.stock.wcs);
+// How far the block's own top is above the material there is now, when that is where Z zero is (0: no difference)
+function zeroAbove() {
+  const top = zeroOnTop() && !onPart() ? topNow() : null, d = top === null ? 0 : stockBox().zmax - top;
+  return d > 0.05 ? d : 0;
+}
+// What has to be known before a program is written: what the earlier setups really leave
+async function readyZero() {
+  if (setupIndex() < 1 || !state.part) return;
+  await ensureEarlier(); await findLeft();
+}
+// No "looks good" next to something that is wrong
+const noPraise = list => list.some(i => i[0] === 'bad') ? list.filter(i => i[0] !== 'ok') : list;
+// Reasons not to trust Z zero in this setup, for the check before a program is saved
+function zeroIssues() {
+  if (setupIndex() < 1 || !state.part || !zeroOnTop()) return [];
+  const d = zeroAbove(), c = carried();
+  if (d) return [['bad', `Z zero is the original top of the block, but earlier setups cut ${posFmt(d)} mm off it. If you set Z zero on the material as it is now, the tool goes ${posFmt(d)} mm too deep and crashes. Set “Work origin is on” to Part.`]];
+  if (onPart() && ((c.setups.length && !leftNow()) || c.missing)) return [['bad', 'Can’t tell how high the material is now, because some operations of the earlier setups have no toolpath. Z zero may be wrong. Generate them first.']];
+  if (c.missing) return [['warn', 'Some operations of the earlier setups have no toolpath, so Datum CAM can’t tell whether they lowered the top. Z zero is the original top of the block: if it is gone, generate those operations first.']];
+  return [];
 }
 // Stock position on the bed (mm from the front-left corner of travel). Per project; centred when never set.
 function placementOf() {
@@ -534,7 +562,7 @@ function ensureEarlier() {
         await switchSetup(su.id, { regen: false });
         await generateOps(state.ops.filter(lacks), { noFix: true });
       }
-    } finally { busy(null); if (projects.active === pid && state.setups.some(s => s.id === origin)) await switchSetup(origin, { regen: false }); earlierRun = null; }
+    } finally { busy(null); if (projects.active === pid && state.setups.some(s => s.id === origin)) await switchSetup(origin, { regen: false }); earlierRun = null; if (projects.active === pid) refreshScene(); } // (now it can tell where a zero on the part is)
   })();
 }
 
@@ -563,6 +591,7 @@ async function switchSetup(id, { regen = true } = {}) {
   if (!regen) return;
   await ensureEarlier(); if (state.activeSetup !== id) return;
   await freshPiece(); if (state.activeSetup !== id) return;
+  findLeft().catch(e => console.warn('could not tell how high the stock is', e)); // where a zero on the part is
   generateOps(state.ops.filter(op => op.status === 'pending' && !op.moves), { noFix: true });
 }
 function addSetup({ flipped = false, rotation, stock, fixtures, name } = {}) {
@@ -608,10 +637,11 @@ async function gatherSetups(each) {
       await switchSetup(su.id, { regen: false });
       const ops = state.ops.filter(o => o.visible !== false);
       for (const o of ops) if (o.status !== 'ok' && (toolless(o) || toolById(o.toolId))) await generateOp(o, { noFix: true });
+      await findLeft(); // where Z zero on the part is
       const sb = stockBox();
       let entries;
       try { entries = completeEntries(ops); } catch (e) { throw new Error(`${su.name}: ${e.message}`); }
-      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries, ...(each ? { more: await each(entries, i) } : {}) });
+      out.push({ name: su.name, workOffset: su.workOffset || 'G54', wcs: wcsPoint(), zeroIssues: zeroIssues(), safeZ: programSafeZ(), entries, ...(each ? { more: await each(entries, i) } : {}) });
     }
   } finally { busy(null); await switchSetup(origin, { regen: false }); }
   return out;
@@ -1017,12 +1047,12 @@ const stockSection = () => {
   const thk = b ? `<div class="fields" style="padding:6px 0 0"><label>Real thickness<small>Measured — updates every operation</small></label><div style="display:flex;gap:4px"><div class="unit" style="flex:1"><input id="sThk" value="${stockThickness().toFixed(2)}" /><span>mm</span></div><button id="sThkGo" title="Apply and regenerate">${icon('check', 14)}</button></div></div>` : '';
   const material = `<div class="fields" style="padding:0 0 6px"><label>Material</label><select id="sMat">${Object.keys(MATERIALS).map(m => `<option ${m === state.material ? 'selected' : ''}>${m}</option>`).join('')}</select></div>`;
   if (b && setupIndex() > 0 && s.same) { // the block of the setup before: nothing to fill in again
-    const sb = stockBox(), before = state.setups[setupIndex() - 1].name, done = leftNow();
+    const sb = stockBox(), before = state.setups[setupIndex() - 1].name;
     return `<div class="box"><h4>2 · STOCK</h4>${material}
       <div class="same-block">${icon('check', 16)}<div><b>The same block as ${esc(before)}</b><small>It turns over with the part, and what the earlier setups cut is already gone.</small></div></div>
       <div class="stat"><span>Block</span><span>${posFmt(sb.xmax - sb.xmin)} × ${posFmt(sb.ymax - sb.ymin)} × ${posFmt(sb.zmax - sb.zmin)} mm</span></div>
       <div class="stat"><span>Above / below the part</span><span>${posFmt(s.top)} / ${posFmt(below)} mm</span></div>
-      ${done && done.top < s.top - 0.05 ? `<p class="warn-line">The top here is already cut ${posFmt(s.top - done.top)} mm lower than the block was. Z zero at the top means the block’s original top, so use a zero point at the bottom instead.</p>` : ''}
+      ${zeroAbove() ? `<p class="warn-line">The top here is already cut ${posFmt(zeroAbove())} mm lower than the block was, but Z zero is still the block’s original top. Zeroing on the part now would make the tool go ${posFmt(zeroAbove())} mm too deep.</p><button class="primary" id="zeroPart">Put the zero on the part</button>` : ''}
       <label class="only-piece"><input type="checkbox" id="sOnly" ${s.only ? 'checked' : ''} /><span><b>I removed the tabs and loose stock</b><small>For when the part was cut out of a bigger piece. Leaves just the part and anything still attached to it. This only changes the picture and the toolpaths: cut the tabs and take the loose stock off the machine yourself.</small></span></label>
       <button class="ghost link" id="sOwn">Use different stock for this setup</button></div>`;
   }
@@ -1092,7 +1122,7 @@ function renderSetupProps(P) {
     ${stockSection()}
     ${positionBoxHtml()}
     <div class="box"><h4>4 · ZERO POINT</h4><div class="fields" style="padding:0">
-      <label>Work origin is on<small>${onPart() ? 'Zero where that corner of the finished part should be' : 'Zero on a corner or the centre of the stock'}</small></label>${originToggle()}
+      <label>Work origin is on<small>${onPart() ? topNow() !== null && zeroOnTop() ? 'Zero on that corner of the part, and on its top as it is now' : 'Zero where that corner of the finished part should be' : 'Zero on a corner or the centre of the stock'}</small></label>${originToggle()}
       <label>Work origin</label><div style="display:flex;gap:4px"><select id="sWcs" style="flex:1;min-width:0">${Object.keys(ZERO_SPOTS).map(w => `<option value="${w}" ${w === s.wcs ? 'selected' : ''}>${ZERO_SPOTS[w].label}</option>`).join('')}</select><button id="zeroBtn" title="Zero-point wizard">${icon('pick', 14)}</button></div>
       <label>Work offset<small>Which G54–G59 this setup uses</small></label><select id="sOffset">${WORK_OFFSETS.map(w => `<option ${w === (activeSetup()?.workOffset || 'G54') ? 'selected' : ''}>${w}</option>`).join('')}</select>
     </div></div>
@@ -1176,6 +1206,7 @@ function renderSetupProps(P) {
   P.querySelectorAll('[data-fxkind]').forEach(x => x.onclick = () => { const f = state.fixtures[+x.dataset.fxkind]; f.kind = f.kind === 'keep-out' ? 'clamp' : 'keep-out'; if (f.kind === 'clamp' && !(f.h > 0)) f.h = 12; fixturesChanged(true); });
   on('#sWcs', v => { s.wcs = v; });
   bindOriginToggle(P, renderProps);
+  P.querySelector('#zeroPart')?.addEventListener('click', () => P.querySelector('.seg [data-on=part]').click());
   { const so = P.querySelector('#sOffset'); if (so) so.onchange = () => {
     const su = activeSetup(); if (!su) return;
     const clash = state.setups.find(x => x !== su && x.workOffset === so.value);
@@ -1368,6 +1399,7 @@ function refreshScene() {
   const sb = stockBox(); showStill();
   viewer.setStock(sb, state.view.stock && !sim); // the sim mesh replaces the stock box while simulating (no coplanar see-through fill)
   viewer.setWCS(wcsPoint());
+  if (state.part && setupIndex() > 0 && !earlierRun && !planInProgress && !leftNow()) findLeft().catch(e => console.warn('could not tell how high the stock is', e)); // moves the zero when it is known
   viewer.setFixtures([...fixtureBoxes(), ...(stockBox() ? viseParts(activeSetup()?.vise, stockBox()) : [])]); setupEdit?.show();
   viewer.setMachineOffset(machineOffset());
   viewer.setMachineVisible(state.view.machine);
@@ -1662,13 +1694,15 @@ async function cutStock(data) {
   const t = await workOn(0, 'stockApply', data); cut.moves = data.trim || data.ramp || data.load ? t.moves : data.moves; return t;
 }
 // What is still to be cut from this side after the setups before (lefttocut.js); null in the first setup or when nothing is known
-let leftAt = { key: '', left: null };
+let leftAt = { key: '', left: null }, leftRun = null;
 const leftNow = () => leftAt.left && leftAt.key === madeFrom() ? leftAt.left : null;
 async function findLeft() {
   if (!state.part || setupIndex() < 1 || !carried().setups.length) return null;
   if (leftNow()) return leftAt.left;
-  const key = madeFrom(), { left } = await askStock('leftToCut'); leftAt = { key, left };
-  if (state.selected === 'setup') renderProps();
+  const key = madeFrom();
+  if (leftRun?.key !== key) leftRun = { key, job: askStock('leftToCut') };
+  const run = leftRun;
+  try { const { left } = await run.job; if (leftAt.key !== key) { leftAt = { key, left }; if (leftNow()) { viewer.setWCS(wcsPoint()); if (state.selected === 'setup') renderProps(); } } } finally { if (leftRun === run) leftRun = null; }
   return leftNow();
 }
 // The side being planned: the one from "Plan the sides", or worked out from what the setups before left. order 0 = nothing special.
@@ -1959,7 +1993,7 @@ function carried() {
   if (names.length) notes.push(`Starting from what ${names.join(', ')} left`);
   if (missing.length) notes.push(`${missing.join(', ')}: some operations have no toolpath, so some material may still be shown`);
   if (odd.length) notes.push(`${odd.join(', ')} can’t be carried over (not a quarter turn from this side), so that material is still shown`);
-  return { setups, key: carryKey(setups), note: notes.join('. ') };
+  return { setups, key: carryKey(setups), note: notes.join('. '), missing: missing.length > 0 };
 }
 // revision() of this setup's job, plus what it starts from
 const jobStamp = ops => revision(state, ops) + carried().key + (activeSetup()?.held ? 'held' : '');
@@ -3855,7 +3889,7 @@ function openPostDialog() {
     return [...dlg.querySelectorAll('[data-op]')].filter(c => c.checked).map(c => opById(c.dataset.op));
   };
   const entriesFor = async () => {
-    const ops = read();
+    const ops = read(); await readyZero();
     for (const o of ops) if (o.status !== 'ok' && (toolless(o) || toolById(o.toolId))) await generateOp(o);
     return completeEntries(ops);
   };
@@ -3864,7 +3898,7 @@ function openPostDialog() {
   const syncScope = () => { const a = allMode(); dlg.querySelector('#pOpsBox').classList.toggle('hidden', a); for (const id of ['#pName', '#pNameL']) dlg.querySelector(id).classList.toggle('hidden', a); dlg.querySelector('#pOut')?.classList.toggle('hidden', !a); dlg.querySelector('#pOutL')?.classList.toggle('hidden', !a); };
   dlg.querySelector('#pScope')?.addEventListener('change', syncScope);
   const showCheck = code => {
-    const issues = checkGcode(code, p.post), loose = jobStatus().result?.hold;
+    const issues = noPraise([...zeroIssues(), ...checkGcode(code, p.post)]), loose = jobStatus().result?.hold;
     if (loose) issues.unshift(['warn', loose === 'free' ? 'This job cuts the part loose, and nothing holds it. Leave tabs, or hold down the part itself.' : 'Part of this job cuts while only tabs hold the part. Tape or clamp down the part itself.']);
     dlg.querySelector('#pCheck').innerHTML = issues.map(([k, t]) => `<div class="chk-line ${k}">${k === 'ok' ? '✓' : k === 'warn' ? '⚠' : '✗'} ${esc(t)}</div>`).join('');
     return issues;
@@ -3882,7 +3916,7 @@ function openPostDialog() {
   };
   dlg.querySelector('#pPreview').onclick = async () => { try {
     let code;
-    if (allMode()) { read(); const r = await buildAllSetups(); if (!r) return; code = r.files.map(f => (r.files.length > 1 ? `; ===== ${f.name} =====\n` : '') + f.code).join('\n'); showChecks(r.files); }
+    if (allMode()) { read(); const r = await buildAllSetups(); if (!r) return; code = r.files.map(f => (r.files.length > 1 ? `; ===== ${f.name} =====\n` : '') + f.code).join('\n'); showChecks(r.files, r.groups); }
     else code = postProcess(await entriesFor(), opts());
     const lines = code.split('\n');
     dlg.querySelector('#pPrev').textContent = lines.slice(0, 400).join('\n') + (lines.length > 400 ? `\n… (${lines.length.toLocaleString()} lines total)` : '');
@@ -3906,8 +3940,8 @@ function openPostDialog() {
     if (!groups.length) return [{ name: `${base}.${e}`, code: postProcess(entries, opts()) }];
     return groups.map((g, i) => ({ name: `${base}_${String(i + 1).padStart(2, '0')}_T${g.tool.number}_${toolSlug(g.tool, p.units)}.${e}`, code: postProcess(g.list, opts()) }));
   };
-  const showChecks = files => {
-    const all = files.flatMap(f => checkGcode(f.code, p.post).map(([k, t]) => [k, files.length > 1 ? `${f.name}: ${t}` : t]));
+  const showChecks = (files, setups = []) => {
+    let all = setups.flatMap(g => (g.zeroIssues || []).map(([k, t]) => [k, `${g.name}: ${t}`])); all.push(...files.flatMap(f => checkGcode(f.code, p.post).map(([k, t]) => [k, files.length > 1 ? `${f.name}: ${t}` : t]))); all = noPraise(all);
     dlg.querySelector('#pCheck').innerHTML = all.map(([k, t]) => `<div class="chk-line ${k}">${k === 'ok' ? '✓' : k === 'warn' ? '⚠' : '✗'} ${esc(t)}</div>`).join('');
     return all;
   };
@@ -3934,7 +3968,7 @@ function openPostDialog() {
     if (allMode()) {
       read();
       const r = await buildAllSetups(); if (!r) return null;
-      const issues = showChecks(r.files);
+      const issues = showChecks(r.files, r.groups);
       if (issues.some(i => i[0] === 'bad') && !(await confirmDialog('The G-code check found problems', issues.filter(i => i[0] === 'bad').map(i => '• ' + i[1]).join('\n') + `\n\n${okLabel}?`, okLabel))) return null;
       return r;
     }
@@ -3962,13 +3996,13 @@ function openPostDialog() {
   dlg.querySelector('#pEach').onclick = async () => { try {
     let setups;
     if (allMode()) { read(); setups = (await gatherSetups()).filter(g => g.entries.length); }
-    else setups = [{ name: activeSetup()?.name || 'Setup 1', workOffset: activeSetup()?.workOffset || 'G54', wcs: wcsPoint(), safeZ: programSafeZ(), entries: await entriesFor() }];
+    else { const entries = await entriesFor(); setups = [{ name: activeSetup()?.name || 'Setup 1', workOffset: activeSetup()?.workOffset || 'G54', wcs: wcsPoint(), zeroIssues: zeroIssues(), safeZ: programSafeZ(), entries }]; } // (the zero is only known after that)
     const job = (!allMode() && activeSetup()?.program) || activeProject()?.name || 'program', base = opts();
     const files = operationFiles(setups, { job, ext: ext(), units: p.units });
     if (!files.length) return toast('Nothing to save', 'warn');
     // with a tool length sensor only the first file of a setup sets the reference; the others keep it
     files.forEach((f, i) => { f.code = postProcess(f.group.list, { ...base, sensorStart: i && files[i - 1].setup === f.setup ? 'keep' : 'zero', wcs: f.setup.wcs, safeZ: f.setup.safeZ, workOffset: f.setup.workOffset, programName: f.title, programNumber: (Number(p.programNumber) || 1001) + i }); });
-    const bad = showChecks(files).filter(i => i[0] === 'bad');
+    const bad = showChecks(files, setups).filter(i => i[0] === 'bad');
     if (bad.length && !(await confirmDialog('The G-code check found problems', bad.map(i => '• ' + i[1]).join('\n') + '\n\nSave anyway?', 'Save anyway'))) return;
     const note = st.toolChange === 'sensor' ? ' when the machine asks. It is measured on the sensor: do not set zero again, and do not home or reset between these files' : st.toolChange === 'm6' ? '' : ', then re-zero Z only (leave X and Y alone)';
     const sheet = { name: `${slug(job, 40) || 'program'}_00_run-order.txt`, code: runSheet(files, { job, fmtTime, note }) };
@@ -4054,7 +4088,7 @@ function sheetSetup(entries, i, all) {
     zero: { label: spot.label, on: s.wcs === 'part origin' ? '' : onPart() ? 'part' : 'stock' },
     clamps: (state.fixtures || []).filter(f => f.enabled !== false).map(f => ({ name: f.name, kind: f.kind, x: +f.x, y: +f.y, w: +f.w, l: +f.l, h: f.kind === 'keep-out' ? null : +f.h })),
     held: [su.vise && su.vise.on !== false ? 'Vise' : '', on ? `${on} clamp${on > 1 ? 's' : ''}` : '', su.held ? 'part held itself' : ''].filter(Boolean).join(', '),
-    notes: [i > 0 && s.only ? 'Before you start, cut the tabs and take the loose stock off' : '', i > 0 && s.same ? 'Turn the block over: it is the same block as in the setup before' : '', su.vise && su.vise.on !== false ? `Hold it in the vise: ${viseText(su.vise)}` : '',
+    notes: [i > 0 && s.only ? 'Before you start, cut the tabs and take the loose stock off' : '', i > 0 && s.same && JSON.stringify(rotationOf(su)) !== JSON.stringify(rotationOf(state.setups[i - 1])) ? 'Turn the block over: it is the same block as in the setup before' : '', su.vise && su.vise.on !== false ? `Hold it in the vise: ${viseText(su.vise)}` : '',
       onPart() ? zeroHow() : '', under > 0.5 ? `“${round.op.name}” stops ${sheetLength(under, state.post.units)} above the bottom of the stock. That layer holds the part, so don’t cut any deeper in this setup` : ''].filter(Boolean),
     tools: groups.map(g => ({ number: g.tool.number, name: g.tool.name || toolLabel(g.tool), type: g.tool.type, diameter: g.tool.diameter, stickout: holderGeom(g.tool).stickout, flutes: Number(g.tool.flutes) || null, material: g.tool.material })),
     ops: entries.map(e => ({ name: e.op.name, tool: e.tool?.number ?? null, rpm: e.op.feeds?.rpm, feed: e.op.feeds?.feed, seconds: secs(e), depth: low.get(e) })),
@@ -4745,7 +4779,8 @@ function bindOriginToggle(root, after) {
 const zeroHow = () => {
   const z = ZERO_SPOTS[state.stock.wcs]; if (!z) return '';
   if (!onPart()) return z.how;
-  const [x, y, top] = z.at, spot = x === 0.5 ? 'centre' : `${y ? 'back' : 'front'}-${x ? 'right' : 'left'} corner`;
+  const [x, y, top] = z.at, spot = x === 0.5 ? 'centre' : `${y ? 'back' : 'front'}-${x ? 'right' : 'left'} corner`, now = topNow();
+  if (top && now !== null && stockBox().zmax - now > 0.05) return `Set X and Y to zero at the ${spot} of the part. Set Z to zero on the top of the part as it is now, after the earlier setups. That is ${posFmt(stockBox().zmax - now)} mm lower than the block’s original top, so a Z zero from an earlier setup is wrong here: set it again.`;
   return `Jog to the place on the stock where you want the ${spot} of the finished part, and set X and Y to zero there. Set Z to zero on ${top ? 'the top of the stock' : 'the spoilboard/table'}. The cutter goes round the outside of the part, so leave more than its diameter of stock (and room for clamps) on every side.`;
 };
 function openZeroWizard() {
@@ -5340,7 +5375,7 @@ function resumeFromSim() {
   dlg.querySelector('#rsOk').onclick = () => {
     let code;
     try { code = postProcess(entries, { ...programOptions(), sensorStart: start?.value || 'zero' }); } catch (err) { return toast(err.message, 'err'); }
-    const bad = checkGcode(code, state.post.post).filter(i => i[0] === 'bad');
+    const bad = [...zeroIssues(), ...checkGcode(code, state.post.post)].filter(i => i[0] === 'bad');
     if (bad.length && !warned) { // show the problems first; a second click saves all the same
       warned = true; dlg.querySelector('#rsCheck').innerHTML = bad.map(i => `<div class="chk-line bad">✗ ${esc(i[1])}</div>`).join(''); dlg.querySelector('#rsOk').textContent = 'Save anyway';
       return;
